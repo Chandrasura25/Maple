@@ -777,6 +777,9 @@ pub enum AgentRunEvent {
     /// The summary replaced the history it covers; `HistoryReplaced`
     /// follows.
     Compacted,
+    /// The compaction ended without a summary: it failed, or it was
+    /// stopped. The history is unchanged.
+    CompactionStopped,
     /// The task's stored history changed under the rows shown so far: a
     /// compaction, or failed attempts that Pi retried. Reload it.
     HistoryReplaced,

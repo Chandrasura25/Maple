@@ -308,6 +308,10 @@ call, so a controller refuses it itself with a coded refusal, which the viewer
 reads as no breakdown; the context meter's own call needs no capability. The
 host answers only for a task it has loaded, with the meter's account authority,
 and the controller rechecks account and grant after this discovery.
+A compaction that ends without a summary, because it failed or was stopped,
+stays on the host: released controllers cannot decode that event and would
+close the session on it. A paired controller stops showing that compaction
+when the run finishes.
 
 Pictures in replies need no capability or method. The execution computer copies
 them as it saves the reply and lists them in the reply's row; a controller reads
