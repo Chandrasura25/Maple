@@ -242,6 +242,21 @@ enum ComputerPageReply {
     Tasks(NavigationTaskPage),
 }
 
+impl ComputerPageReply {
+    /// Pass every task row the reply carries to `admit`.
+    fn admit_rows(&mut self, mut admit: impl FnMut(&mut [maple_agent::store::TaskSummary])) {
+        match self {
+            Self::ArchiveCount(_) | Self::Projects(_) => {}
+            Self::Groups(page) => {
+                for group in &mut page.groups {
+                    admit(&mut group.tasks);
+                }
+            }
+            Self::Tasks(page) => admit(&mut page.tasks),
+        }
+    }
+}
+
 async fn computer_task_page(
     reader: catalog::Reader,
     backend: Arc<AgentBackend>,
@@ -477,6 +492,7 @@ fn snapshot_page(computer: &Computer, query: &str, archived_expanded: bool) -> C
                 .map(|index| i64::MAX - i64::try_from(index).unwrap_or(i64::MAX)),
             web_enabled: session.web_enabled,
             permission_mode: Some(session.permission_mode.as_str().to_string()),
+            permission_mode_revision: session.permission_mode_revision,
             model: session.model.clone(),
             thinking_level: session.thinking_level.map(|level| level.as_str().into()),
             message_count: u64::try_from(session.message_count).unwrap_or(u64::MAX),
@@ -684,6 +700,7 @@ impl Sidebar {
                 pinned_ms: Some(i64::MAX - i64::try_from(*rank).unwrap_or(i64::MAX)),
                 web_enabled: session.web_enabled,
                 permission_mode: Some(session.permission_mode.as_str().to_string()),
+                permission_mode_revision: session.permission_mode_revision,
                 model: session.model.clone(),
                 message_count: u64::try_from(session.message_count).unwrap_or(u64::MAX),
                 created_ms: session.created_ms,
@@ -875,7 +892,13 @@ impl Sidebar {
                             })
                             .max_by_key(|session| session.updated_ms)
                             .cloned()
-                            .unwrap_or_else(|| session_from_summary(task))
+                            .unwrap_or_else(|| {
+                                // Read on a connection this one can't
+                                // tell from the last.
+                                let mut row = session_from_summary(task);
+                                row.permission_mode_revision = None;
+                                row
+                            })
                     })
                     .collect::<Vec<_>>()
             })
@@ -1103,6 +1126,7 @@ impl Sidebar {
         let matched_roots = page.search_roots.clone();
         let search_text = page.search_text.clone();
         let request = action.clone();
+        let host_epoch = self.host_epoch;
         self.call_semantic(
             async move {
                 match &request.kind {
@@ -1213,7 +1237,15 @@ impl Sidebar {
                 }
             },
             cx,
-            move |this, result, cx| this.apply_computer_page(action, result, cx),
+            move |this, mut result, cx| {
+                // This computer's own rows reach the screen.
+                if action.computer.as_deref() == this.backend.remote_host()
+                    && let Ok(reply) = &mut result
+                {
+                    reply.admit_rows(|rows| this.admit_rows(host_epoch, rows));
+                }
+                this.apply_computer_page(action, result, cx)
+            },
         );
         self.rebuild_entries();
         cx.notify();
@@ -2699,6 +2731,7 @@ mod paging_tests {
             pinned_ms: None,
             web_enabled: false,
             permission_mode: None,
+            permission_mode_revision: None,
             model: None,
             thinking_level: None,
             message_count: 1,
@@ -3435,6 +3468,7 @@ mod merged_prefix_tests {
             pinned_ms: None,
             web_enabled: false,
             permission_mode: None,
+            permission_mode_revision: None,
             model: None,
             thinking_level: None,
             message_count: 1,

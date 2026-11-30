@@ -394,7 +394,7 @@ fn gate(
     (
         PermissionGate {
             session_id: "task".to_string(),
-            mode: TaskPermissions::new(mode),
+            mode: TaskPermissions::new(mode, 0),
             models,
             questions,
         },
@@ -555,7 +555,7 @@ async fn stopping_the_run_blocks_a_call_waiting_on_the_card() {
     let questions = QuestionBroker::new(AgentEventDispatcher::new(Arc::new(Silent)));
     let gate = PermissionGate {
         session_id: "task".to_string(),
-        mode: TaskPermissions::new(AUTO),
+        mode: TaskPermissions::new(AUTO, 0),
         models,
         questions: questions.clone(),
     };
@@ -581,7 +581,7 @@ async fn stopping_the_run_blocks_a_call_waiting_on_the_card() {
 async fn a_new_mode_applies_to_the_next_call() {
     let (gate, classifier, _) = gate(AgentPermissionMode::FullAccess, Vec::new(), CARD_DENY);
     assert_eq!(check(&gate, &bash("ls")).await, None);
-    gate.mode.set(AUTO);
+    gate.mode.set(AUTO, 0);
     assert!(check(&gate, &bash("ls")).await.unwrap().block);
     assert_eq!(gate.mode.get(), AUTO);
     assert!(!classifier.asked.lock().unwrap().is_empty());

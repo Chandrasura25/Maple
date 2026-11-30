@@ -1502,6 +1502,16 @@ chat-mode-full-access-note = Alles wird ohne Rückfrage ausgeführt.
 chat-mode-read-only-chip = Berechtigungen: Nur lesen
 chat-mode-auto-chip = Berechtigungen: Automatisch
 chat-mode-full-access-chip = Berechtigungen: Vollzugriff
+# The mode chip's accessible name while a change to the mode is being saved.
+# $mode is the mode picked, such as Read only.
+chat-mode-changing-chip = Berechtigungen: Wechsel zu { $mode }…
+# The mode chip's tooltip and accessible description while a change is being saved.
+# $mode is the mode the task keeps until then, such as Auto.
+chat-mode-changing-note = Bis die Änderung gespeichert ist, gilt weiter { $mode }.
+# The mode chip's tooltip and accessible description while an earlier change is
+# still being saved before the one picked: the task may run in that one meanwhile.
+# $mode is the mode of the earlier change, such as Full access.
+chat-mode-changing-between-note = Bis die Änderung gespeichert ist, kann { $mode } gelten.
 chat-attach = Dateien oder Bilder anhängen
 chat-stop-recording = Aufnahme stoppen
 chat-dictate = Diktieren
@@ -1747,6 +1757,8 @@ chat-send-switched-restored = Nachricht nicht gesendet: Eine andere Aufgabe wurd
 chat-commands-help = Gib / ein, um Befehle aufzulisten. Integriert: /btw, /compact, /new, /pin, /model, /help. Skills erscheinen als /name.
 chat-skill-send-restored = Skill nicht gesendet, während der vorherige Sendevorgang abgeschlossen wird. Der Befehl wurde wiederhergestellt; sende ihn erneut, sobald alles bereit ist.
 chat-skill-send-retained = Skill nicht gesendet, während der vorherige Sendevorgang abgeschlossen wird. Der Befehl wird aufbewahrt; drücke im leeren Eingabefeld die Pfeiltaste nach oben, um ihn zurückzuholen.
+chat-skill-mode-changed-restored = Skill nicht gesendet: Der Modus der Aufgabe hat sich geändert, während er geladen wurde. Der Befehl wurde wiederhergestellt; sende ihn erneut, sobald alles bereit ist.
+chat-skill-mode-changed-retained = Skill nicht gesendet: Der Modus der Aufgabe hat sich geändert, während er geladen wurde. Der Befehl wird aufbewahrt; drücke im leeren Eingabefeld die Pfeiltaste nach oben, um ihn zurückzuholen.
 chat-wait-upload = Warte auf den aktuellen Datei-Upload oder brich ihn ab, bevor du weitere Dateien sendest. Text kann weiterhin eingereiht oder an die laufende Aufgabe gesendet werden.
 chat-checking-send = Der vorherige Sendevorgang wird geprüft, bevor eine weitere Nachricht gesendet werden kann.
 chat-send-interrupted-restored = Der Host wurde neu gestartet, bevor das Ergebnis dieses Sendevorgangs aufgezeichnet wurde. Er könnte wirksam geworden sein. Dein Entwurf wurde wiederhergestellt; prüfe die Aufgabe, bevor du erneut sendest.
@@ -2361,6 +2373,7 @@ chat-sidebar-order-changed = Die Seitenleistenreihenfolge hat sich geändert; ak
 chat-search-unavailable = Suche ist nicht verfügbar
 chat-sidebar-order-save-failed = Seitenleistenreihenfolge konnte nicht gespeichert werden
 chat-upload-cancelled-unsent = Upload abgebrochen. Es wurde keine Nachricht gesendet.
+chat-upload-mode-changed-unsent = Der Modus der Aufgabe hat sich geändert, während ihre Dateien hochgeladen wurden. Es wurde keine Nachricht gesendet.
 chat-upload-retained-unconfirmed = Der aufbewahrte Datei-Upload konnte nicht bestätigt werden. Dein Entwurf wird aufbewahrt; versuche es erneut, sobald die Verbindung wiederhergestellt ist.
 chat-upload-receipt-cancelled = Der Datei-Upload wurde abgebrochen. Dein Entwurf wird aufbewahrt.
 chat-upload-retained-pending = Der aufbewahrte Datei-Upload läuft noch. Dein Entwurf wird aufbewahrt; versuche es nach Abschluss erneut.

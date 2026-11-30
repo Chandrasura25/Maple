@@ -19,7 +19,7 @@
 //! `just permission-eval` measures them against live models.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pi_agent_core::BeforeToolCallResult;
 use pi_ai::{
@@ -30,6 +30,8 @@ use pi_coding_agent::ModelRegistry;
 use pi_coding_agent::extensions::{Extension, ExtensionContext, ToolCall, extension};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
+
+use crate::store::MAX_PERMISSION_MODE_REVISION;
 
 use super::provider::{MAPLE_PROVIDER, SYSTEM_ONE_MODEL_ID};
 use super::questions::QuestionBroker;
@@ -157,29 +159,97 @@ const EFFECTS: [(&str, &str); 8] = [
 ];
 
 /// A task's mode, read at each tool call, so a change applies to the next
-/// call of a running task.
+/// call of a running task. It keeps the number of the change that set it
+/// (the task's `permission_mode_revision`) and takes a mode only from a
+/// change at least as new: two changes reaching a loaded task out of order,
+/// or a run starting from a row read before a change, never leave the
+/// older mode in force.
 #[derive(Clone)]
-pub(super) struct TaskPermissions(Arc<AtomicU8>);
+pub(super) struct TaskPermissions(Arc<AtomicU64>);
 
 impl TaskPermissions {
-    pub(super) fn new(mode: AgentPermissionMode) -> Self {
-        Self(Arc::new(AtomicU8::new(encode(mode))))
+    pub(super) fn new(mode: AgentPermissionMode, revision: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(pack(mode, revision))))
     }
 
     pub(super) fn get(&self) -> AgentPermissionMode {
-        match self.0.load(Ordering::Acquire) {
-            0 => AgentPermissionMode::ReadOnly,
-            1 => AgentPermissionMode::Auto,
-            _ => AgentPermissionMode::FullAccess,
-        }
+        unpack(self.0.load(Ordering::Acquire))
     }
 
-    pub(super) fn set(&self, mode: AgentPermissionMode) {
-        self.0.store(encode(mode), Ordering::Release);
+    /// Take `mode` unless a newer change already set another.
+    pub(super) fn set(&self, mode: AgentPermissionMode, revision: u64) {
+        let next = pack(mode, revision);
+        // Never fails: the closure always answers.
+        let _ = self
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                Some(if next >> 2 >= current >> 2 {
+                    next
+                } else {
+                    current
+                })
+            });
+    }
+
+    /// Take `mode`, the change numbered `revision`, before it is saved if
+    /// it allows less than the mode in force, so the gate enforces it
+    /// before anyone can read it. A widening waits for the save: see
+    /// [`Self::set`]. The answer puts the gate back should the save fail.
+    pub(super) fn restrict_ahead(
+        &self,
+        mode: AgentPermissionMode,
+        revision: u64,
+    ) -> Option<RestrictedAhead> {
+        let previous = self.0.load(Ordering::Acquire);
+        let applied = pack(mode, revision);
+        if rank(mode) >= rank(unpack(previous)) || applied >> 2 <= previous >> 2 {
+            return None;
+        }
+        self.0
+            .compare_exchange(previous, applied, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(RestrictedAhead { previous, applied })
+    }
+
+    /// Put back what [`Self::restrict_ahead`] replaced, unless a change
+    /// since replaced it in turn.
+    pub(super) fn undo(&self, ahead: RestrictedAhead) {
+        let _ = self.0.compare_exchange(
+            ahead.applied,
+            ahead.previous,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 }
 
-fn encode(mode: AgentPermissionMode) -> u8 {
+/// A restriction a gate took before its change was saved.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RestrictedAhead {
+    previous: u64,
+    applied: u64,
+}
+
+/// The low two bits hold the mode, the rest the revision, which the store
+/// keeps within [`MAX_PERMISSION_MODE_REVISION`] so that no two fold into
+/// one.
+const MODE_BITS: u64 = 0b11;
+
+fn pack(mode: AgentPermissionMode, revision: u64) -> u64 {
+    debug_assert!(revision <= MAX_PERMISSION_MODE_REVISION);
+    (revision.min(MAX_PERMISSION_MODE_REVISION) << 2) | rank(mode)
+}
+
+fn unpack(packed: u64) -> AgentPermissionMode {
+    match packed & MODE_BITS {
+        0 => AgentPermissionMode::ReadOnly,
+        1 => AgentPermissionMode::Auto,
+        _ => AgentPermissionMode::FullAccess,
+    }
+}
+
+/// How much a mode lets a task do without asking.
+fn rank(mode: AgentPermissionMode) -> u64 {
     match mode {
         AgentPermissionMode::ReadOnly => 0,
         AgentPermissionMode::Auto => 1,

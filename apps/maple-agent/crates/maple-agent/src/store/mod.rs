@@ -64,6 +64,7 @@ pub use attachments::{
 };
 pub use error::{DamageReason, RefusalReason, StoreError, StoreResult};
 pub use gc::{CollectionProgress, CollectionStage, DeletedTask};
+pub(crate) use paging::MAX_PERMISSION_MODE_REVISION;
 pub use paging::{
     AttachmentRangeReply, HistoryAnchorRequest, HistoryPage, HistoryPageRequest,
     NavigationGetTasksReply, NavigationGroupPage, NavigationGroupQuery, NavigationProjectGroup,

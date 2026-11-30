@@ -175,6 +175,9 @@ chat-mode-auto 93b16e9ddfd98563
 chat-mode-auto-chip 55dc59eec60e76e8
 chat-mode-auto-note 9b9c4af53d97a5cf
 chat-mode-change-error e1a7f28cc04183f8
+chat-mode-changing-between-note c4b34bc6fc615966
+chat-mode-changing-chip e041e4ce5413c124
+chat-mode-changing-note b20dbbdd789df13e
 chat-mode-failed e6a044d807d50a25
 chat-mode-full-access a769c1c0aeda5786
 chat-mode-full-access-chip ad679d731e9fe8bf
@@ -366,6 +369,8 @@ chat-sidebar-summary-failed e0ec812ff138db67
 chat-sidebar-sync-state-changed 9772cfe75d909a32
 chat-sidebar-sync-timeout 7e86f1251bf65901
 chat-skill-loading d12c3f0ab8c5ba32
+chat-skill-mode-changed-restored e9c45f9d6ad8f11f
+chat-skill-mode-changed-retained 90ed17c0e9e1e0d7
 chat-skill-removed 4a9955edd03c795b
 chat-skill-send-restored 2f2b305b27e7b43a
 chat-skill-send-retained 59ddf65d8baa93ae
@@ -464,6 +469,7 @@ chat-update-restart 17d5de3c0dccd790
 chat-upload-cancelled-unsent a7150954912304b7
 chat-upload-cancelling e281c011c71a202a
 chat-upload-confirm-failed 52071d7f65fd6f98
+chat-upload-mode-changed-unsent 40d36d1e75fb69db
 chat-upload-preparing b5d0daeb2699130e
 chat-upload-progress 0933aea5dafef0ac
 chat-upload-receipt-cancelled 816883ee994bfe4f

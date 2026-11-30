@@ -1397,6 +1397,16 @@ chat-mode-full-access-note = Todo se ejecuta sin preguntar.
 chat-mode-read-only-chip = Permisos: Solo lectura
 chat-mode-auto-chip = Permisos: Automático
 chat-mode-full-access-chip = Permisos: Acceso total
+# The mode chip's accessible name while a change to the mode is being saved.
+# $mode is the mode picked, such as Read only.
+chat-mode-changing-chip = Permisos: cambiando a { $mode }…
+# The mode chip's tooltip and accessible description while a change is being saved.
+# $mode is the mode the task keeps until then, such as Auto.
+chat-mode-changing-note = { $mode } sigue vigente hasta que se guarde el cambio.
+# The mode chip's tooltip and accessible description while an earlier change is
+# still being saved before the one picked: the task may run in that one meanwhile.
+# $mode is the mode of the earlier change, such as Full access.
+chat-mode-changing-between-note = { $mode } puede aplicarse hasta que se guarde el cambio.
 chat-attach = Adjuntar archivos o imágenes
 chat-stop-recording = Detener grabación
 chat-dictate = Dictar
@@ -1635,6 +1645,8 @@ chat-send-switched-restored = Mensaje no enviado: se abrió otra tarea primero. 
 chat-commands-help = Escribe / para ver los comandos. Comandos integrados: /btw, /compact, /new, /pin, /model, /help. Las habilidades aparecen como /name.
 chat-skill-send-restored = No se envió la habilidad porque el envío anterior sigue pendiente. Se restauró el comando; vuelve a enviarlo cuando esté listo.
 chat-skill-send-retained = No se envió la habilidad porque el envío anterior sigue pendiente. El comando se conservó; presiona Arriba en el cuadro de mensaje vacío para recuperarlo.
+chat-skill-mode-changed-restored = No se envió la habilidad: el modo de la tarea cambió mientras se cargaba. Se restauró el comando; vuelve a enviarlo cuando esté listo.
+chat-skill-mode-changed-retained = No se envió la habilidad: el modo de la tarea cambió mientras se cargaba. El comando se conservó; presiona Arriba en el cuadro de mensaje vacío para recuperarlo.
 chat-wait-upload = Espera a que termine la carga actual o cancélala antes de enviar más archivos. Puedes seguir poniendo texto en cola o enviándolo a la tarea en ejecución.
 chat-checking-send = Verificando el envío anterior antes de poder enviar otro mensaje.
 chat-send-interrupted-restored = El host se reinició antes de registrar el resultado de este envío. Es posible que se haya completado. Tu borrador se restauró; revisa la tarea antes de volver a enviarlo.
@@ -2193,6 +2205,7 @@ chat-sidebar-order-changed = El orden de la barra lateral cambió; actualiza est
 chat-search-unavailable = La búsqueda no está disponible
 chat-sidebar-order-save-failed = No se pudo guardar el orden de la barra lateral
 chat-upload-cancelled-unsent = Se canceló la carga. No se envió ningún mensaje.
+chat-upload-mode-changed-unsent = El modo de la tarea cambió mientras se cargaban sus archivos. No se envió ningún mensaje.
 chat-upload-retained-unconfirmed = No se pudo confirmar la carga del archivo guardado. Tu borrador se conserva; vuelve a intentarlo cuando se restablezca la conexión.
 chat-upload-receipt-cancelled = Se canceló la carga del archivo. Tu borrador se conserva.
 chat-upload-retained-pending = La carga del archivo guardado sigue en curso. Tu borrador se conserva; vuelve a intentarlo cuando termine.

@@ -192,6 +192,52 @@ fn navigation_omits_large_settings_and_context_and_uses_selected_projects() {
     assert!(!encoded.contains("context_base"));
 }
 
+/// A row carries the number of its task's latest mode change: 0 before
+/// any, and 0 for anything saved there that is not a whole number from 0
+/// to the ceiling the task's gate shares, so a bad value never costs the
+/// page.
+#[test]
+fn a_rows_mode_number_is_a_whole_number_or_none() {
+    use crate::store::MAX_PERMISSION_MODE_REVISION as MAX;
+    let (_dir, store, alice, _bob) = fixture();
+    let id = task(&store, alice, 1, &root("work"), "numbered");
+    let number = |store: &Store| {
+        store
+            .get_task_summaries(alice, std::slice::from_ref(&id), PageTransport::Local)
+            .unwrap()
+            .tasks[0]
+            .permission_mode_revision
+    };
+    assert_eq!(number(&store), Some(0));
+    for (saved, read) in [
+        (json!(7), 7),
+        (json!(-5), 0),
+        (json!(1.5), 0),
+        (json!("7"), 0),
+        (json!(null), 0),
+        (json!(true), 0),
+        (json!(MAX), MAX),
+        (json!(MAX + 1), 0),
+        (json!(i64::MAX), 0),
+        (json!(u64::MAX), 0),
+        (json!(1e30), 0),
+    ] {
+        store
+            .update_task(
+                alice,
+                &id,
+                &TaskPatch {
+                    settings: Some(
+                        json!({"permissionMode": "auto", "permissionModeRevision": saved}),
+                    ),
+                    ..TaskPatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(number(&store), Some(read), "{saved}");
+    }
+}
+
 #[test]
 fn search_is_unicode_folded_and_cursor_binds_search_terms() {
     let (_dir, store, alice, _bob) = fixture();
@@ -514,6 +560,7 @@ fn summary_fit_preserves_exact_identity_and_marks_shortened_metadata() {
         pinned_ms: None,
         web_enabled: true,
         permission_mode: None,
+        permission_mode_revision: None,
         model: Some("test".repeat(1024)),
         thinking_level: None,
         message_count: 1,

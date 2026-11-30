@@ -192,15 +192,21 @@ impl ChatScreen {
         }
     }
 
+    /// A task action another window asked for landed; `epoch` is this
+    /// window's connection when it went out (`host_epoch`).
     pub(crate) fn apply_sidebar_task_action(
         &mut self,
         session_id: &str,
         action: &TaskAction,
         session: Option<AgentSessionSummary>,
+        epoch: u64,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = session {
+        if let Some(mut session) = session {
             let root = session.project_root.clone();
+            if !self.admit_task_result(&mut session, epoch, cx) {
+                return;
+            }
             self.upsert_session(session, cx);
             if matches!(action, TaskAction::SetState(AgentTaskState::Archived))
                 && self.selected_session.as_deref() == Some(session_id)
@@ -813,6 +819,7 @@ mod tests {
             pinned_ms: None,
             web_enabled: false,
             permission_mode: None,
+            permission_mode_revision: None,
             model: None,
             thinking_level: None,
             message_count,

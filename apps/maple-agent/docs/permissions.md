@@ -9,22 +9,69 @@ frame around a task's composer. It says what the task may do without asking.
 | Auto | Everything that doesn't look dangerous | What looks dangerous |
 | Full access | Everything | Nothing |
 
-A change applies from the task's next tool call, including during a run. While
-a change is on its way to the computer, the composer starts nothing new: Send,
-Steer, a skill and a queued message's send-now button wait, disabled, and Enter
-keeps the draft, so no new message starts under the mode the change replaces.
-A turn already running keeps the mode the computer has until the change lands.
-Once the change lands, or is refused, send again. If its answer is lost on the
-way back, as when the connection drops or the reply times out once the change
-was sent, the computer may have made it: the chip shows whichever of the two
-modes allows more, and the task starts nothing until Maple reads which mode the
-task has. If another window changes the
-mode at the same moment and the order of the two can't be told, the chip shows
-the one that allows more until the computer next reports the task, so it never
-shows less access than the task may have. A new task starts in the mode last
-picked for a new task, and in Auto if none ever was. Tasks saved before modes
-existed keep Full access, and so do tasks created over ACP, which has no
-session modes.
+A change applies from the task's next tool call, including during a run, once
+the computer has saved it. One that allows less applies a moment before, so
+the computer never reports a mode its own calls are not yet judged by. An
+ACP agent the task started, such as Grok Build or Antigravity, takes it at its
+next turn instead: a turn runs in the agent's own mode for the task's mode as
+the turn began, so until it ends the agent goes on doing without asking what
+that mode lets through, and only what it still asks about comes to the gate,
+judged by the task's mode now ([external agents](external-agents.md#approvals)).
+Codex and Claude Code keep their own settings whatever the task's mode.
+Until a change lands the chip shows the mode picked as pending, muted and with
+a spinner in place of its icon, and its tooltip, accessible description and
+open menu say that the task's mode still applies: the computer judges the
+task's calls by that one, a running turn's included, until the change lands.
+Where the chip
+has no room for its name, the tooltip names the mode picked too. A step picked
+while another is on its way waits behind it, and the chip shows that step as
+pending too; if the step on its way allows more than the task's mode, they say
+that mode may apply meanwhile, even when the step waiting goes back to the
+task's mode. Meanwhile this composer starts nothing new on the task: Send,
+Steer, a skill and a queued message's send-now button wait, disabled, and
+Enter keeps the draft, so no new message starts under the mode the change
+replaces. A skill goes under the mode its task had when it was invoked: if a
+change is heard while it loads, it is not sent, and the command is kept. Once
+the change lands the chip settles on it; a refused change puts the chip back
+on the computer's mode and says why. Send again either way. If its answer is
+lost on the way back, as when the connection drops or the reply times out once
+the change was sent, the computer may have made it: the chip shows whichever of
+the two modes allows more, and the task starts nothing until the computer
+reports the task's mode. With the numbers below, that is a report numbered
+after the change went out; an older one keeps the chip and the task waiting,
+since the change may still be made. Without them, or once the window has
+reconnected, Maple reads which mode the task has. A
+message still uploading its files goes under the mode it was sent in, or one
+picked in this window since; if another window's change lands first, it is not
+sent, and stays with its files to send again. So does one whose files were
+still uploading when the window reconnected, unless the computer has numbered
+its task's mode since and it is the same.
+
+The computer numbers every change of a task's mode, and every summary of the
+task carries the number of the latest, saved with the mode. Of two summaries a
+window hears, such as its own change's answer, an event for another window's
+and a task list's row, the one with the higher number holds, whichever arrives
+first, so an older event never puts the chip back on a mode the task no longer
+has. An answer brings only the mode, never an older title or state. A window
+starts the numbers over when it reconnects, and takes the computer's word: a
+summary it asked for before then, such as a task list's, brings no mode, and
+for a task the window has heard nothing of since, the chip shows the mode that
+allows most until the computer reports it; a task action's answer from before
+then, such as a rename's or an archive's, brings only its title, so it moves no
+task and leaves none; a first message whose task was created before then waits
+for the draft's mode to be set again; a change it sent before then ends with
+its answer, whatever that says, unless the answer is lost, and a refusal says
+why only if no pick since replaced it; steps waiting behind it are dropped as the connection ends; and a
+pick made since goes on its own. The numbers stop at 2⁶² − 1; past that a
+task's mode can no longer change.
+Without the numbers, from a computer on Agent 0.0.27 or earlier, if another
+window changes the mode at the same moment and the order of the two can't be
+told, the chip shows the one that allows more until the computer next reports
+the task, so it never shows less access than the task may have.
+
+A new task starts in the mode last picked for a new task, and in Auto if none
+ever was. Tasks saved before modes existed keep Full access, and so do tasks
+created over ACP, which has no session modes.
 
 Modes work the same on a [paired computer](remote-access.md). The computer that
 runs the task judges its calls with its own account, and the computer you are
@@ -93,10 +140,11 @@ send it, the card names no mode.
 
 Starting an external agent is an ordinary tool call and is judged like any
 other. Codex and Claude Code then keep their own sandbox and approval systems.
-An ACP agent such as Grok Build runs in its own mode matching the task's, and
-what it still asks to approve comes to this gate: full access allows it, Auto
-asks the user, since the agent's own auto review already passed it on, and
-Read only asks about what the classifier does not clear. See
+An ACP agent such as Grok Build runs each turn in its own mode matching the
+task's as the turn starts, and what it still asks to approve comes to this
+gate: full access allows it, Auto asks the user, since the agent's own auto
+review already passed it on, and Read only asks about what the classifier
+does not clear. See
 [external agents](external-agents.md#approvals).
 
 This is judgment, not a sandbox. A classifier can be wrong, and a command that

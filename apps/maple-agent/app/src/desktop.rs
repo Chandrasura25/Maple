@@ -98,6 +98,8 @@ struct PendingTaskAction {
     account: String,
     owner: gpui::EntityId,
     grant: Option<[u8; 16]>,
+    /// The owner's connection to its computer when the action went out.
+    epoch: u64,
     source: gpui::WeakEntity<ChatScreen>,
 }
 
@@ -1864,6 +1866,7 @@ impl MapleApp {
             account: account.clone(),
             owner: owner.entity_id(),
             grant,
+            epoch: owner.read(cx).host_epoch(),
             source: source.downgrade(),
         };
         let executor = backend.clone();
@@ -1912,6 +1915,7 @@ impl MapleApp {
                         &pending.request.target.id,
                         &pending.request.action,
                         session,
+                        pending.epoch,
                         cx,
                     );
                 });
@@ -6385,6 +6389,7 @@ mod tests {
                 vec![maple_agent::agent::AgentSessionSummary {
                     web_enabled: true,
                     permission_mode: Default::default(),
+                    permission_mode_revision: None,
                     state: maple_agent::agent::AgentTaskState::Active,
                     acp: false,
                     id: "s1".into(),
@@ -6789,6 +6794,7 @@ mod tests {
             thinking_level: None,
             web_enabled: true,
             permission_mode: Default::default(),
+            permission_mode_revision: None,
             state: maple_agent::agent::AgentTaskState::Active,
             acp: false,
         }
@@ -6810,6 +6816,8 @@ mod tests {
             account: "user".into(),
             owner: owner.entity_id(),
             grant,
+            // The fixture's computers have not reconnected.
+            epoch: 0,
             source: source.downgrade(),
         }
     }
@@ -6822,10 +6830,12 @@ mod tests {
         ] {
             let (owner, _) = app.computer_owner(computer).unwrap();
             owner.update(cx, |chat, cx| {
+                let epoch = chat.host_epoch();
                 chat.apply_sidebar_task_action(
                     "same-task",
                     &TaskAction::Rename(title.into()),
                     Some(task_summary(title)),
+                    epoch,
                     cx,
                 );
             });

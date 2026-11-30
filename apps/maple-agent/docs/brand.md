@@ -322,6 +322,8 @@ box sits in a frame (`bg_composer_tray`, a `composer_frame_border` hairline,
 the integrations, the permission mode, the context bar and Compact, in
 12 px text that only fills under the pointer. Every control's menu opens
 from the control itself. Full access stays `accent_ink` wherever it shows,
-since it runs everything without asking. The context bar stays grey until
+since it runs everything without asking, once the task has it: a mode change
+on its way shows `text_muted`, with a spinner in place of the mode's icon,
+until the computer saves it. The context bar stays grey until
 the window nears its limit; the round button's coral gradient is kept for
 Send.
