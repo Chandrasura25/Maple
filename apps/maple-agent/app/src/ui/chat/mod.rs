@@ -272,10 +272,24 @@ fn side_question(text: &str, side_thread_open: bool) -> Option<&str> {
 
 /// What the notice says when the host turns a compaction down. A task with
 /// nothing old enough to summarize yet is not a failure: Compact is one
-/// click away in the context card, on a task of any length.
+/// click away in the context card, on a task of any length. Nor is one
+/// compacting already, as at another window's request. A host from before
+/// the codes says the first in English alone.
 fn compaction_refused_notice(failure: UiFailure) -> UiText {
     match failure {
         UiFailure::Host(host) if host.code == "nothing-to-compact" => {
+            UiText::key("chat-nothing-to-compact")
+        }
+        UiFailure::Host(host) if host.code == "already-compacting" => {
+            UiText::key("chat-already-compacting")
+        }
+        UiFailure::Host(host)
+            if host.code == "unknown"
+                && host.message == maple_agent::agent::NOTHING_TO_COMPACT_ERROR =>
+        {
+            UiText::key("chat-nothing-to-compact")
+        }
+        UiFailure::Backend(message) if message == maple_agent::agent::NOTHING_TO_COMPACT_ERROR => {
             UiText::key("chat-nothing-to-compact")
         }
         failure => UiText::context("chat-compaction-failed", "message", failure.into()),
@@ -414,6 +428,21 @@ fn more_permissive(one: AgentPermissionMode, other: AgentPermissionMode) -> Agen
         AgentPermissionMode::FullAccess => 2,
     };
     if rank(other) > rank(one) { other } else { one }
+}
+
+/// A mode change failed without the host saying no: its answer was lost
+/// after the request may have reached the host, as when the connection
+/// drops or a reply times out, so the host may have made the change. A
+/// refusal the host or this computer coded did not make it.
+fn mode_save_uncertain(failure: &UiFailure) -> bool {
+    match failure {
+        UiFailure::Host(host) => {
+            matches!(host.code.as_str(), "unknown" | "host-disconnected-retry")
+        }
+        UiFailure::Backend(_) | UiFailure::Cancelled(_) => true,
+        UiFailure::Local(..) => false,
+        UiFailure::Context { inner, .. } => mode_save_uncertain(inner),
+    }
 }
 
 /// What the composer shows that a task just created does not have yet.
@@ -615,11 +644,19 @@ pub struct ChatScreen {
     draft_mcp_changes: Vec<DraftMcpChange>,
     /// Latest draft catalog read; a stale response must not restore old rows.
     draft_mcp_generation: u64,
+    /// The draft's last read of those rows failed: while the defaults are
+    /// `None`, they are unknown rather than on their way.
+    draft_mcp_failed: bool,
     /// Save clicks in order, coalescing changes that have not started yet.
     project_mcp_saves: std::collections::VecDeque<ProjectMcpSave>,
     project_mcp_save_pending: bool,
     /// Permission-mode changes on their way, one per task.
     mode_saves: HashMap<String, ModeSave>,
+    /// Tasks whose last mode change went unanswered and may have been made
+    /// (`mode_save_uncertain`), by the number of the read of the task's
+    /// mode that settles it. Nothing starts on one until that read lands.
+    mode_unconfirmed: HashMap<String, u64>,
+    mode_reads: u64,
     /// An ask_user question waiting for the user's text answer.
     /// Questions waiting for the user, oldest first. The model can issue
     /// several ask_user calls in one turn; every card must be answerable.
@@ -872,6 +909,13 @@ pub struct ChatScreen {
     /// The same for the card's breakdown.
     context_breakdown_reads: std::cell::Cell<u64>,
     context_breakdown_landed: u64,
+    /// The breakdown read on its way, if any: one at a time, and whether
+    /// something changed meanwhile that reads again once it lands.
+    context_breakdown_pending: std::cell::Cell<Option<u64>>,
+    context_breakdown_again: std::cell::Cell<bool>,
+    /// The task's model when the breakdown was read, whose threshold it
+    /// gives; `None` when the task named none.
+    context_breakdown_model: Option<String>,
     /// When the context card opened, which its bar grows in from; `None`
     /// when the keyboard opened it, which shows it at once.
     context_card_opened: Option<std::time::Instant>,
@@ -1773,9 +1817,12 @@ impl ChatScreen {
             draft_mcp_defaults: None,
             draft_mcp_changes: Vec::new(),
             draft_mcp_generation: 0,
+            draft_mcp_failed: false,
             project_mcp_saves: std::collections::VecDeque::new(),
             project_mcp_save_pending: false,
             mode_saves: HashMap::new(),
+            mode_unconfirmed: HashMap::new(),
+            mode_reads: 0,
             pending_questions: Vec::new(),
             pending_question_input: None,
             usage_poller_session: None,
@@ -1889,6 +1936,9 @@ impl ChatScreen {
             context_read_landed: 0,
             context_breakdown_reads: std::cell::Cell::new(0),
             context_breakdown_landed: 0,
+            context_breakdown_pending: std::cell::Cell::new(None),
+            context_breakdown_again: std::cell::Cell::new(false),
+            context_breakdown_model: None,
             context_card_opened: None,
             context_hover: None,
             compacting_runs: HashSet::new(),
@@ -4008,15 +4058,26 @@ impl ChatScreen {
         })
     }
 
+    /// Compact can start on the task on screen: the one it shows has
+    /// loaded, not another task highlighted while it loads; no mode change
+    /// for it is on its way, as nothing starts under a mode the chip no
+    /// longer shows; and it is not compacting already, since a second
+    /// request would end the first's Compacting on its own answer. The
+    /// strip, the card and `/compact` all go through this.
+    pub(super) fn compact_available(&self) -> bool {
+        self.selected_session.is_some()
+            && self.loading_session.is_none()
+            && !self.selected_mode_change_pending()
+            && !self.compacting()
+    }
+
     fn compact_now(&mut self, cx: &mut Context<Self>) {
+        if !self.compact_available() {
+            return;
+        }
         let Some(session_id) = self.selected_session.clone() else {
             return;
         };
-        // One at a time, as the strip and card offer it: a second `/compact`
-        // would end the first's Compacting on its own answer.
-        if self.compacting() {
-            return;
-        }
         let backend = self.backend.clone();
         let user_id = self.user_id.clone();
         let compacted = session_id.clone();
@@ -4091,6 +4152,8 @@ impl ChatScreen {
         self.context_limit = 0;
         self.context_breakdown = None;
         self.context_breakdown_later = false;
+        self.context_breakdown_model = None;
+        self.forget_context_reads();
         self.context_hover = None;
         self.subagent_epoch += 1;
         self.subagents.clear();
@@ -4360,6 +4423,7 @@ impl ChatScreen {
         let root = self.project_root.clone();
         let requested_root = root.clone();
         self.draft_mcp_generation += 1;
+        self.draft_mcp_failed = false;
         let generation = self.draft_mcp_generation;
         let selection_generation = self.selection_generation;
         self.call(
@@ -4408,7 +4472,10 @@ impl ChatScreen {
                         ),
                         cx,
                     ),
-                    Err(message) => log::debug!("mcp list failed: {message}"),
+                    Err(message) => {
+                        log::debug!("mcp list failed: {message}");
+                        this.draft_mcp_failed = true;
+                    }
                 }
                 cx.notify();
             },
@@ -4676,6 +4743,11 @@ impl ChatScreen {
         let save = self.mode_saves.remove(session_id);
         let before = save.as_ref().map_or(before, |save| save.before);
         let reported = save.as_ref().is_some_and(|save| save.reported);
+        let sent = save.as_ref().map(|save| save.sent);
+        if result.is_ok() {
+            // The host's own answer: the task's mode is known again.
+            self.mode_unconfirmed.remove(session_id);
+        }
         if let (Ok(task), Some(next)) = (&result, save.and_then(|save| save.next)) {
             // The task now has this step's mode; a refused next one goes back to it.
             self.send_permission_mode(session_id.to_string(), task.permission_mode, next, cx);
@@ -4704,6 +4776,12 @@ impl ChatScreen {
                 }
                 cx.notify();
             }
+            // The answer was lost on its way back, and the host may have
+            // made the change.
+            (Err(failure), row) if mode_save_uncertain(&failure) && sent.is_some() => {
+                let sent = sent.unwrap_or(before);
+                self.confirm_permission_mode(session_id, before, sent, row, failure, cx);
+            }
             // No event has reported it yet, so every one heard is older and
             // the answer is the host's latest word.
             (result, _) => self.finish_permission_mode_change(session_id, before, result, cx),
@@ -4713,6 +4791,137 @@ impl ChatScreen {
             // is sent again by the user, under the mode the chip now shows.
             self.dispatch_prepared_uploads(cx);
         }
+    }
+
+    /// A change to `sent` went unanswered, and the host may have made it.
+    /// Until a read of the task says which mode it has, the chip shows the
+    /// one of `sent` and the task's mode before it that allows more, so it
+    /// never shows less access than the task may have, and nothing starts
+    /// on the task (`mode_change_pending`). A coded refusal still puts the
+    /// chip back (`finish_permission_mode_change`).
+    fn confirm_permission_mode(
+        &mut self,
+        session_id: &str,
+        before: AgentPermissionMode,
+        sent: AgentPermissionMode,
+        row: Option<AgentSessionSummary>,
+        failure: UiFailure,
+        cx: &mut Context<Self>,
+    ) {
+        let had = row.as_ref().map_or(before, |row| row.permission_mode);
+        self.show_task_mode(session_id, more_permissive(had, sent), cx);
+        self.mode_reads += 1;
+        self.mode_unconfirmed
+            .insert(session_id.to_string(), self.mode_reads);
+        self.notice = Some(UiText::context(
+            "chat-mode-unconfirmed",
+            "message",
+            failure.into(),
+        ));
+        self.read_task_mode(session_id, cx);
+    }
+
+    /// Ask the host which mode a task has, for a change that went
+    /// unanswered (`confirm_permission_mode`).
+    fn read_task_mode(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        let Some(read) = self.mode_unconfirmed.get(session_id).copied() else {
+            return;
+        };
+        let backend = self.backend.clone();
+        let user_id = self.user_id.clone();
+        let target = session_id.to_string();
+        let session_id = session_id.to_string();
+        self.call_semantic(
+            async move {
+                let reply = backend
+                    .call_presented::<maple_agent::store::NavigationGetTasksReply>(
+                        "get_tasks",
+                        (
+                            &user_id,
+                            crate::backend::GetTasksRequest {
+                                tasks: vec![target.clone()],
+                            },
+                        ),
+                    )
+                    .await
+                    .map_err(UiFailure::from)?;
+                Ok::<_, UiFailure>(
+                    reply
+                        .tasks
+                        .into_iter()
+                        .find(|task| task.uuid == target)
+                        .map(crate::backend::summary_to_session),
+                )
+            },
+            cx,
+            move |this, result, cx| this.land_task_mode(&session_id, read, result, cx),
+        );
+    }
+
+    /// The host's word on the mode of a task whose change went unanswered:
+    /// its row and chip take it, and the task's sends wait no longer. A
+    /// read that failed leaves them waiting; a reconnect reads again, and
+    /// so does picking a mode, whose answer settles it too. A task the
+    /// host no longer has has nothing left to wait for.
+    fn land_task_mode(
+        &mut self,
+        session_id: &str,
+        read: u64,
+        result: Result<Option<AgentSessionSummary>, UiFailure>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode_unconfirmed.get(session_id) != Some(&read) {
+            return;
+        }
+        let task = match result {
+            Ok(task) => task,
+            Err(failure) => {
+                log::debug!("Cannot read the task's mode: {failure:?}");
+                return;
+            }
+        };
+        self.mode_unconfirmed.remove(session_id);
+        if let Some(task) = task {
+            self.show_task_mode(session_id, task.permission_mode, cx);
+        }
+        if !self.mode_change_pending(session_id) {
+            self.dispatch_prepared_uploads(cx);
+        }
+        cx.notify();
+    }
+
+    /// Read again the mode of every task whose change went unanswered,
+    /// such as after a reconnect, when the last read may have been lost too.
+    fn read_unconfirmed_modes(&mut self, cx: &mut Context<Self>) {
+        let unconfirmed: Vec<String> = self.mode_unconfirmed.keys().cloned().collect();
+        for session_id in unconfirmed {
+            self.read_task_mode(&session_id, cx);
+        }
+    }
+
+    /// Show `mode` as the mode a task has: its row takes it, and the chip
+    /// follows unless a change is on its way.
+    fn show_task_mode(
+        &mut self,
+        session_id: &str,
+        mode: AgentPermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        let row = self
+            .sessions
+            .iter()
+            .find(|task| task.id == session_id)
+            .cloned();
+        if let Some(mut row) = row.filter(|row| row.permission_mode != mode) {
+            row.permission_mode = mode;
+            self.upsert_session(row, cx);
+        } else if self.selected_session.as_deref() == Some(session_id) {
+            self.permission_mode = self
+                .mode_saves
+                .get(session_id)
+                .map_or(mode, |save| save.next.unwrap_or(save.sent));
+        }
+        cx.notify();
     }
 
     /// The host's events reported `session`. Once one reports the mode of
@@ -4728,7 +4937,7 @@ impl ChatScreen {
     /// Nothing starts on a task while a mode change for it is on its way:
     /// the host still enforces the mode it replaces.
     fn mode_change_pending(&self, session_id: &str) -> bool {
-        self.mode_saves.contains_key(session_id)
+        self.mode_saves.contains_key(session_id) || self.mode_unconfirmed.contains_key(session_id)
     }
 
     /// The selected task has a mode change on its way.
@@ -5575,6 +5784,13 @@ impl ChatScreen {
         // steer, side question, skill or command. The draft stays, and
         // Send shows it waits, as while a send is admitted.
         if self.selected_mode_change_pending() {
+            cx.notify();
+            return;
+        }
+        // A transcript on its way lands in this draft, so the draft waits
+        // for it, as the round button does; sent now, the words would land
+        // in the next one.
+        if self.dictation_busy() {
             cx.notify();
             return;
         }
@@ -6796,7 +7012,19 @@ impl ChatScreen {
     /// lands. A failed read leaves the bar empty rather than wrong; only a
     /// refresh for the same task and model keeps what it shows.
     fn forget_model_usage(&mut self, cx: &mut Context<Self>) {
+        self.forget_context_reads();
         self.apply_context_usage(0, 0, cx);
+    }
+
+    /// The composer left the task, model or host the context reads on
+    /// their way asked about: none of their answers lands, even when a
+    /// newer read fails, so an answer from before a compaction cannot
+    /// bring its share back. The next breakdown read goes at once.
+    fn forget_context_reads(&mut self) {
+        self.context_read_landed = self.context_reads.get();
+        self.context_breakdown_landed = self.context_breakdown_reads.get();
+        self.context_breakdown_pending.set(None);
+        self.context_breakdown_again.set(false);
     }
 
     /// New Task and drafts use the account default, not the last opened
@@ -7464,6 +7692,9 @@ impl ChatScreen {
         // rather than leave one Compacting until its run ends. One that
         // started since comes back with the buffered events replayed next.
         self.compacting_runs.clear();
+        // Reads asked of the connection before may answer for what the
+        // host had then.
+        self.forget_context_reads();
         self.pending_questions.clear();
         self.question_selected.clear();
         self.sessions = snapshot.bootstrap.sessions;
@@ -7489,6 +7720,9 @@ impl ChatScreen {
         if self.draft {
             self.refresh_draft_mcp(cx);
         }
+        // A read of a task's mode that was on its way may be lost with
+        // the connection.
+        self.read_unconfirmed_modes(cx);
     }
 
     /// Apply one event; returns false when nothing visible changed.
@@ -8278,7 +8512,6 @@ impl Render for ChatScreen {
                                 input,
                                 &self.question_selected,
                                 &key_labels,
-                                self.permission_mode,
                                 &self.messages,
                                 cx,
                             ),

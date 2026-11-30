@@ -252,6 +252,10 @@ tokens! {
     /// Grey until the window nears its limit, when status colors take over.
     meter_track: 0x3a3a44, 0xe3e3e9;
     meter_quiet: 0x8b8c99, 0xa1a1aa;
+    /// The words of a context window near full, its percentage and
+    /// Compact: `status_error` on dark; a step deeper on light, where
+    /// `status_error` is 3.7:1 on the tray, under the 4.5:1 small text needs.
+    context_full_ink: 0xe07052, 0xb93f22;
     /// What fills the context window, one tone per part, in the context
     /// card's bar and legend. The conversation reads strongest; the fixed
     /// instructions and the summary sit back; images take the Bark tone.
@@ -465,6 +469,22 @@ mod contrast_tests {
                 for (role, color) in labels {
                     let ratio = contrast(color, fill);
                     if ratio < 3. {
+                        failures.push(format!("{name}: {role} on {surface} is {ratio:.2}:1"));
+                    }
+                }
+            }
+            // The context bar's words near the limit are small text, on
+            // the tray and on the card.
+            for (role, color) in [
+                ("status_warning", palette.status_warning),
+                ("context_full_ink", palette.context_full_ink),
+            ] {
+                for (surface, fill) in [
+                    ("bg_composer_tray", palette.bg_composer_tray),
+                    ("bg_elevated", palette.bg_elevated),
+                ] {
+                    let ratio = contrast(color, fill);
+                    if ratio < 4.5 {
                         failures.push(format!("{name}: {role} on {surface} is {ratio:.2}:1"));
                     }
                 }

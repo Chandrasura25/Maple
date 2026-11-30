@@ -6,6 +6,7 @@ chat-add a0b4a8123b5a3907
 chat-agent-task-cancelled e26bb0917a4c240b
 chat-agents-running 15f7861d7b1f2dc3
 chat-all-settings f521b783e34e05d0
+chat-already-compacting a51c2991ef70c6d3
 chat-answer 8fe68b78075b9d83
 chat-answer-failed 742c98c88f431acc
 chat-answer-first d789d7da0a035246
@@ -153,11 +154,13 @@ chat-input-requested 09cdf709ba05561a
 chat-integration-change-error acc21ca89558c262
 chat-integrations ed3391ac664f8fbd
 chat-integrations-for-task e472c76488642541
+chat-integrations-loading 44d3c3181da7929c
 chat-integrations-on 9974f184d58cec69
 chat-integrations-on-tooltip 35f140ff6e7e90c5
 chat-integrations-summary-none 1151b27d8c976072
 chat-integrations-summary-on 1cde5f5e5d53a7cd
 chat-integrations-turn-on baef4dc2ccdd7d5d
+chat-integrations-unavailable 20815f7bef8788ef
 chat-invalid-unicode-path 0cf5bb1e83e62293
 chat-jump-latest 7f49bb374f8dbccb
 chat-listening 6a50e1e271b376f9
@@ -180,6 +183,7 @@ chat-mode-full-access-note 55946ef7306a4e16
 chat-mode-read-only 0ed310bdfd6dd082
 chat-mode-read-only-chip b62b6d26048a5057
 chat-mode-read-only-note dcae1dab04125c66
+chat-mode-unconfirmed 201bc689e4c3e91e
 chat-model b4a11238c0c9b1e5
 chat-model-effort-chip 135d28e0079ffd0d
 chat-model-group-capable d87fa4070b26156c

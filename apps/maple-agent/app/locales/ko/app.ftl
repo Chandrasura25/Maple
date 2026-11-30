@@ -1459,6 +1459,8 @@ chat-choose-folder-menu = 기존 폴더 사용…
 chat-recent-projects = 최근 프로젝트
 chat-scratch-switched-computers = 메시지를 보내지 못했어요. 컴퓨터가 전환됐어요. 계속하려면 다시 보내 주세요.
 chat-no-integrations = 이 작업에 사용할 수 있는 연동이 없어요.
+chat-integrations-loading = 연동을 불러오는 중…
+chat-integrations-unavailable = 연동 목록을 불러오지 못했어요. +를 열어 다시 시도해 주세요.
 chat-setup-integrations = 설정 → 연동에서 설정
 chat-manage-integrations = 연동 관리…
 # $count is the number of integrations turned on for the task. Shown beside a
@@ -1697,12 +1699,14 @@ chat-send-unknown = 전송 결과를 아직 알 수 없어요. 메시지와 파�
 # $message is the underlying error, which may be untranslated.
 chat-compaction-failed = 압축하지 못했어요: { $message }
 chat-nothing-to-compact = 아직 압축할 내용이 없어요
+chat-already-compacting = 이 작업은 이미 압축하는 중이에요
 # $query is the text the user typed.
 chat-no-model-match = “{ $query }”과(와) 일치하는 모델이 없어요
 # $message is the underlying error, which may be untranslated.
 chat-answer-failed = 답변을 전달하지 못했어요: { $message }
 # $message is the underlying error, which may be untranslated.
 chat-mode-failed = 모드를 변경하지 못했어요: { $message }
+chat-mode-unconfirmed = 모드 변경을 확인하지 못했어요: { $message }
 chat-copy-link = 링크 복사
 chat-copy = 복사
 chat-select-all = 모두 선택

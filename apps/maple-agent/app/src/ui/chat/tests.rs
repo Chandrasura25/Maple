@@ -2327,8 +2327,46 @@ mod state_tests {
                     reason: maple_agent::agent::AgentPermissionReason::SendsOut,
                     tool: "bash".to_string(),
                     action: "git push".to_string(),
+                    mode: None,
                 }),
             }],
+        }
+    }
+
+    /// A permission card names the mode its request came from, which the
+    /// task may have left while it waits; from a host that does not say,
+    /// none, since the mode in force may not be the one that asked.
+    #[gpui::test]
+    fn a_permission_card_names_the_mode_that_asked(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        const READ_ONLY_ASKED: &str =
+            "question-card-mode-hint: Read only asks before actions like this";
+        const AUTO_ASKED: &str = "question-card-mode-hint: Auto asks before actions like this";
+        for asked in [Some(AgentPermissionMode::ReadOnly), None] {
+            let (_chat, cx) = chat_window(cx, |this, cx| {
+                this.replace_timeline(vec![user_item("u1", "hi")]);
+                // The task is in Auto now; Read only judged the call.
+                this.permission_mode = AgentPermissionMode::Auto;
+                let mut event = permission_event("asked", Some("call"));
+                if let AgentServiceEvent::Question { questions, .. } = &mut event
+                    && let Some(prompt) = questions[0].permission.as_mut()
+                {
+                    prompt.mode = asked;
+                }
+                this.handle_service_event(event, cx);
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("question-card").is_some(), "the card shows");
+            assert!(
+                cx.debug_bounds(AUTO_ASKED).is_none(),
+                "the mode in force now did not ask: {asked:?}"
+            );
+            assert_eq!(
+                cx.debug_bounds(READ_ONLY_ASKED).is_some(),
+                asked.is_some(),
+                "the card names the mode that asked, when the host says"
+            );
         }
     }
 
@@ -4975,6 +5013,98 @@ mod state_tests {
             );
             assert!(this.mode_saves.is_empty(), "the waiting step is dropped");
             assert!(this.notice.is_some(), "and says why");
+        });
+    }
+
+    /// A change whose answer is lost once the request may have reached the
+    /// host, as when the connection drops or the reply times out, may have
+    /// been made. The chip shows the mode that allows more, nothing starts
+    /// on the task, and the host's word on the task's mode, read afresh,
+    /// settles both: here it made the first change and not the second.
+    #[gpui::test]
+    fn a_lost_mode_answer_waits_for_the_tasks_mode(cx: &mut TestAppContext) {
+        use crate::ui::chat::composer::PrimaryAction;
+        use maple_agent::agent::AgentPermissionMode::{FullAccess, ReadOnly};
+        let root = absolute_fixture_root("work");
+        let (chat, cx) = chat_window(cx, |this, _| {
+            this.project_root = Some(root.clone());
+        });
+        chat.update(cx, |this, cx| {
+            let mut task = summary_at("s1", "Task", &root);
+            task.permission_mode = ReadOnly;
+            this.sessions = vec![task.clone()];
+            this.selected_session = Some("s1".into());
+            this.permission_mode = ReadOnly;
+            let composer = this.composer.clone().unwrap();
+            let sent = |this: &ChatScreen| {
+                this.sending_previews
+                    .values()
+                    .any(|send| send.session.as_deref() == Some("s1"))
+            };
+            let send = |this: &ChatScreen| this.primary_action(false, false, false, true, true);
+            let with_mode = |mode| {
+                let mut task = task.clone();
+                task.permission_mode = mode;
+                task
+            };
+            let lost = |code: &str, message: &str| {
+                Err(UiFailure::Host(crate::backend::HostFailure::new(
+                    code, message,
+                )))
+            };
+
+            // Full access goes out; the host saves it, and its answer is lost.
+            this.set_permission_mode(FullAccess, cx);
+            this.land_permission_mode(
+                "s1",
+                ReadOnly,
+                lost(
+                    "host-disconnected-retry",
+                    "The Maple host disconnected. Reconnect before retrying.",
+                ),
+                cx,
+            );
+            assert_eq!(
+                this.permission_mode, FullAccess,
+                "the chip never shows less than the task may have"
+            );
+            assert!(this.mode_saves.is_empty());
+            assert!(this.notice.is_some(), "and says it could not confirm");
+            assert_eq!(send(this), PrimaryAction::Idle, "Send waits, disabled");
+            composer.update(cx, |input, cx| input.set_text("clean the build", cx));
+            this.send_text("clean the build".into(), cx);
+            this.steer_text("clean the build".into(), cx);
+            assert!(!sent(this), "nothing starts until the host says");
+            assert_eq!(composer.read(cx).text(), "clean the build");
+            let read = this.mode_unconfirmed["s1"];
+            this.land_task_mode("s1", read, Ok(Some(with_mode(FullAccess))), cx);
+            assert_eq!(this.permission_mode, FullAccess);
+            assert_eq!(send(this), PrimaryAction::Send);
+
+            // Read only goes out and times out before it reaches the host.
+            this.set_permission_mode(ReadOnly, cx);
+            this.land_permission_mode(
+                "s1",
+                FullAccess,
+                lost("unknown", "Remote request header timed out"),
+                cx,
+            );
+            assert_eq!(this.permission_mode, FullAccess);
+            assert!(this.selected_mode_change_pending());
+            // An older read's answer does not settle it.
+            this.land_task_mode("s1", read, Ok(Some(with_mode(ReadOnly))), cx);
+            assert!(this.selected_mode_change_pending());
+            let read = this.mode_unconfirmed["s1"];
+            this.land_task_mode("s1", read, Err(UiFailure::from("timed out")), cx);
+            assert!(
+                this.selected_mode_change_pending(),
+                "a read that fails leaves it waiting"
+            );
+            this.land_task_mode("s1", read, Ok(Some(with_mode(FullAccess))), cx);
+            assert_eq!(this.permission_mode, FullAccess, "the task's own mode");
+            assert!(!this.selected_mode_change_pending());
+            this.send_text("clean the build".into(), cx);
+            assert!(sent(this), "and the draft sends under it");
         });
     }
 
@@ -10094,6 +10224,9 @@ mod state_tests {
             this.new_session(cx);
         });
         chat.update(cx, |this, cx| {
+            // The list came back with none to switch.
+            this.draft_mcp_generation += 1;
+            this.draft_mcp_defaults = Some(Vec::new());
             this.session_mcp.clear();
             this.permission_mode = AgentPermissionMode::Auto;
             cx.notify();
@@ -10149,6 +10282,9 @@ mod state_tests {
             this.new_session(cx);
         });
         chat.update(cx, |this, cx| {
+            // The list came back with none to switch.
+            this.draft_mcp_generation += 1;
+            this.draft_mcp_defaults = Some(Vec::new());
             this.session_mcp.clear();
             cx.notify();
         });
@@ -10670,6 +10806,7 @@ mod state_tests {
             this.context_breakdown = Some(breakdown);
             this.land_context_breakdown(
                 "s1",
+                None,
                 2,
                 refusal("remote-context-breakdown-unconfirmed"),
                 cx,
@@ -10681,23 +10818,144 @@ mod state_tests {
             );
             this.land_context_breakdown(
                 "s1",
+                None,
                 3,
                 refusal("remote-context-breakdown-unsupported"),
                 cx,
             );
             assert_eq!(this.context_breakdown, None);
             assert!(!this.context_breakdown_later, "no details to come");
-            this.land_context_breakdown("s1", 1, Ok(Some(breakdown)), cx);
+            this.land_context_breakdown("s1", None, 1, Ok(Some(breakdown)), cx);
             assert_eq!(this.context_breakdown, None, "an older answer stays old");
 
             this.context_breakdown_later = true;
             this.land_context_breakdown(
                 "s1",
+                None,
                 4,
                 refusal("remote-context-breakdown-unsupported"),
                 cx,
             );
             assert!(!this.context_breakdown_later, "nor details promised");
+        });
+    }
+
+    /// A context read asked before the composer left the task, its model
+    /// or its host never lands: coming back, even while the new read has
+    /// not answered or failed, an older answer cannot bring back a share
+    /// from before a compaction, nor the card's parts.
+    #[gpui::test]
+    fn a_context_read_from_before_a_switch_never_lands(cx: &mut TestAppContext) {
+        let screen = screen(cx);
+        let breakdown = maple_agent::agent::AgentContextBreakdown {
+            messages: 90_000,
+            window: 100_000,
+            ..Default::default()
+        };
+        let snapshot = |session: AgentSessionSummary| crate::backend::RecoverySnapshot {
+            bootstrap: crate::backend::LocalBootstrap {
+                project_root: None,
+                recent_roots: Vec::new(),
+                latest: None,
+                sessions: Vec::new(),
+                questions: Vec::new(),
+            },
+            status: maple_agent::agent::AgentRuntimeStatus {
+                running: true,
+                project_root: None,
+                model: None,
+                active_runs: HashMap::new(),
+            },
+            selected: Some(maple_agent::agent::AgentSessionDetail {
+                timeline_revision: 1,
+                session,
+                timeline: Vec::new(),
+                mcp_errors: Vec::new(),
+                queue: maple_agent::agent::AgentDesktopQueueSnapshot {
+                    revision: 1,
+                    items: Vec::new(),
+                },
+            }),
+        };
+        screen.update(cx, |this, cx| {
+            let mut task = summary("s1", "Task");
+            task.model = Some("small".into());
+            task.message_count = 2;
+            this.sessions = vec![task.clone()];
+            this.selected_model = Some("small".into());
+            let shown = |this: &ChatScreen| (this.ledger_context_tokens, this.context_limit);
+            for left in ["task", "model", "host"] {
+                this.refresh_context_usage(cx);
+                let usage = this.context_reads.get();
+                this.refresh_context_breakdown(cx);
+                let parts = this.context_breakdown_reads.get();
+                match left {
+                    "task" => {
+                        // To another task and back, on the same model.
+                        this.clear_selected_session_presentation(cx);
+                        this.selected_session = Some("s1".into());
+                        this.selected_model = Some("small".into());
+                    }
+                    "model" => {
+                        this.pick_model("large".into(), cx);
+                        this.pick_model("small".into(), cx);
+                    }
+                    _ => {
+                        this.apply_recovery_snapshot(
+                            snapshot(task.clone()),
+                            this.selection_generation,
+                            cx,
+                        );
+                    }
+                }
+                this.land_context_usage(
+                    "s1",
+                    Some("small"),
+                    usage,
+                    Ok(Some((90_000, 100_000))),
+                    cx,
+                );
+                assert_eq!(shown(this), (0, 0), "an answer from before the {left} left");
+                assert!(!this.compact_offered());
+                this.land_context_breakdown("s1", Some("small"), parts, Ok(Some(breakdown)), cx);
+                assert_eq!(
+                    this.context_breakdown, None,
+                    "nor parts from before the {left} left"
+                );
+            }
+        });
+    }
+
+    /// While the card is open the host breaks the task's context down one
+    /// read at a time: each copies the task's history. Changes that come
+    /// while a read runs, such as each finished step's, read once more
+    /// when it lands, not once each.
+    #[gpui::test]
+    fn the_card_reads_one_breakdown_at_a_time(cx: &mut TestAppContext) {
+        let screen = screen(cx);
+        screen.update(cx, |this, cx| {
+            this.popup.open(ChatPopup::Context, cx);
+            this.refresh_context_breakdown(cx);
+            let first = this.context_breakdown_reads.get();
+            for _ in 0..3 {
+                this.refresh_context_usage(cx);
+            }
+            assert_eq!(
+                this.context_breakdown_reads.get(),
+                first,
+                "no second read while one runs"
+            );
+            this.land_context_breakdown("s1", None, first, Ok(None), cx);
+            let again = this.context_breakdown_reads.get();
+            assert_eq!(again, first + 1, "the changes meanwhile read once more");
+            this.land_context_breakdown("s1", None, again, Ok(None), cx);
+            assert_eq!(
+                this.context_breakdown_reads.get(),
+                again,
+                "and nothing came meanwhile"
+            );
+            this.refresh_context_breakdown(cx);
+            assert_eq!(this.context_breakdown_reads.get(), again + 1);
         });
     }
 
@@ -10794,6 +11052,9 @@ mod state_tests {
                 compact_at: Some(83_616),
                 window: 100_000,
             });
+            // Read while the task was on the model the composer shows.
+            this.selected_model = Some("small".into());
+            this.context_breakdown_model = Some("small".into());
             cx.notify();
         });
         cx.update(|window, _| window.refresh());
@@ -10816,9 +11077,23 @@ mod state_tests {
         assert!(cx.debug_bounds("context-compact-note").is_some());
         assert!(cx.debug_bounds("context-details-later").is_none());
 
-        // After a pick of a model with another window, the host's threshold
-        // is still the old model's: the card says nothing about it.
+        // After a pick of another model, the host's threshold is still the
+        // task's model's until the next message: the card says nothing about
+        // it, even when both models have the same window.
         chat.update(cx, |this, cx| {
+            this.selected_model = Some("same-window".into());
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("context-legend-Messages").is_some());
+        assert!(
+            cx.debug_bounds("context-compact-note").is_none(),
+            "no claim for another model of the same window"
+        );
+        // Nor for a window the host's breakdown does not have.
+        chat.update(cx, |this, cx| {
+            this.selected_model = Some("small".into());
             if let Some(breakdown) = this.context_breakdown.as_mut() {
                 breakdown.window = 128_000;
             }
@@ -10831,6 +11106,47 @@ mod state_tests {
             cx.debug_bounds("context-compact-note").is_none(),
             "no claim for another model's window"
         );
+    }
+
+    /// The card's used part is as wide as the share of the window the
+    /// total takes, whatever parts fill it: four parts of 1% take 1%, not
+    /// a few pixels each, and 40% takes 40%.
+    #[gpui::test]
+    fn the_cards_used_part_is_as_wide_as_its_share(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (chat, cx) = chat_window(cx, |this, _| {
+            this.replace_timeline(vec![user_item("u1", "hi")]);
+            this.context_limit = 100_000;
+            this.ledger_context_tokens = 1_000;
+        });
+        press(cx, "context-bar");
+        wait_until(&chat, cx, "the host saying it has nothing yet", |this| {
+            this.context_breakdown_later
+        });
+        for (tokens, share) in [(1_000, 0.01_f32), (40_000, 0.4)] {
+            chat.update(cx, |this, cx| {
+                this.ledger_context_tokens = tokens;
+                this.context_breakdown = Some(maple_agent::agent::AgentContextBreakdown {
+                    instructions: 4,
+                    messages: 3,
+                    tool_results: 2,
+                    images: 1,
+                    window: 100_000,
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("context-legend-Images").is_some());
+            let meter = cx.debug_bounds("context-card-meter").expect("the bar");
+            let used = cx.debug_bounds("context-card-used").expect("its used part");
+            let expected = (meter.size.width * share).max(px(3.));
+            assert!(
+                (used.size.width - expected).abs() < px(1.),
+                "{share}: {used:?} of {meter:?}"
+            );
+        }
     }
 
     /// In a narrow window the strip's controls keep to their own room: the
@@ -10922,6 +11238,175 @@ mod state_tests {
         }
     }
 
+    /// Compact goes only for the task it shows: not while another task is
+    /// highlighted and still loading, which the strip and card still
+    /// describe the last one, nor while the task's mode change is on its
+    /// way, nor while it compacts. The strip, the card and `/compact` ask
+    /// the host for nothing then.
+    #[gpui::test]
+    fn compact_waits_for_the_task_it_shows(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (chat, cx) = chat_window(cx, |this, _| {
+            this.replace_timeline(vec![user_item("u1", "hi")]);
+            this.context_limit = 100_000;
+            this.ledger_context_tokens = 80_000;
+        });
+        let asked = |chat: &Entity<ChatScreen>, cx: &mut gpui::VisualTestContext| {
+            chat.read_with(cx, |this, _| !this.compaction_requested.is_empty())
+        };
+        for waits in ["another task loading", "a mode change"] {
+            chat.update(cx, |this, cx| {
+                match waits {
+                    "another task loading" => this.loading_session = Some("s2".into()),
+                    _ => {
+                        this.loading_session = None;
+                        this.mode_saves.insert(
+                            "s1".into(),
+                            ModeSave {
+                                before: AgentPermissionMode::Auto,
+                                sent: AgentPermissionMode::ReadOnly,
+                                next: None,
+                                reported: false,
+                            },
+                        );
+                    }
+                }
+                cx.notify();
+            });
+            press(cx, "compact-now");
+            assert!(!asked(&chat, cx), "the strip waits for {waits}");
+            press(cx, "context-bar");
+            assert_eq!(open_menu(&chat, cx), "Context");
+            press(cx, "context-compact-now");
+            assert!(!asked(&chat, cx), "the card waits for {waits}");
+            cx.simulate_keystrokes("escape");
+            chat.update(cx, |this, cx| {
+                this.compact_now(cx);
+                this.send_text("/compact".into(), cx);
+            });
+            assert!(!asked(&chat, cx), "/compact waits for {waits}");
+        }
+        chat.update(cx, |this, cx| {
+            this.mode_saves.clear();
+            this.compact_now(cx);
+        });
+        assert!(asked(&chat, cx), "then it goes");
+    }
+
+    /// Enter and Steer keep a draft whose dictation is still turning into
+    /// text, which lands in it: sent first, the words would land in the
+    /// next draft. Once the text is in, the draft sends.
+    #[gpui::test]
+    fn a_draft_waits_for_its_dictation(cx: &mut TestAppContext) {
+        let root = absolute_fixture_root("work");
+        let (chat, cx) = chat_window(cx, |this, _| {
+            this.project_root = Some(root.clone());
+        });
+        chat.update(cx, |this, cx| {
+            this.sessions = vec![summary_at("s1", "Task", &root)];
+            this.selected_session = Some("s1".into());
+            let composer = this.composer.clone().unwrap();
+            let sent = |this: &ChatScreen| {
+                this.sending_previews
+                    .values()
+                    .any(|send| send.session.as_deref() == Some("s1"))
+            };
+            composer.update(cx, |input, cx| input.set_text("Summarize", cx));
+            this.transcribing = true;
+            this.send_text("Summarize".into(), cx);
+            this.steer_text("Summarize".into(), cx);
+            assert!(!sent(this), "nothing goes while the words are on their way");
+            assert_eq!(composer.read(cx).text(), "Summarize");
+            // The words land, and dictation is done.
+            this.transcribing = false;
+            composer.update(cx, |input, cx| {
+                input.set_text("Summarize the last turn", cx)
+            });
+            let text = composer.read(cx).text();
+            assert_eq!(text, "Summarize the last turn");
+            this.send_text(text, cx);
+            assert!(sent(this), "the whole draft goes once they land");
+        });
+    }
+
+    /// `+` on a new task asks again for integrations that could not be
+    /// listed, and until they are, its Integrations row turns to their
+    /// page, which says why it has none, rather than send the user to set
+    /// some up as if there were none. A list that came back empty does.
+    #[gpui::test]
+    fn the_add_menu_asks_again_for_integrations_it_could_not_list(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let root = absolute_fixture_root("work");
+        let (chat, cx) = chat_window(cx, |this, cx| {
+            this.project_root = Some(root.clone());
+            this.selected_session = None;
+            this.new_session(cx);
+        });
+        let settings = Rc::new(Cell::new(0));
+        let opened = settings.clone();
+        let _settings = cx.update(|_, app| {
+            app.subscribe(&chat, move |_, _: &OpenSettingsSection, _| {
+                opened.set(opened.get() + 1);
+            })
+        });
+        // The draft's read failed.
+        let failed = |chat: &Entity<ChatScreen>, cx: &mut gpui::VisualTestContext| {
+            chat.update(cx, |this, cx| {
+                this.draft_mcp_generation += 1;
+                this.draft_mcp_defaults = None;
+                this.draft_mcp_failed = true;
+                this.set_session_mcp(Vec::new());
+                cx.notify();
+            });
+        };
+        failed(&chat, cx);
+        let before = chat.read_with(cx, |this, _| this.draft_mcp_generation);
+        press(cx, "composer-add");
+        assert_eq!(open_menu(&chat, cx), "Add");
+        assert!(
+            chat.read_with(cx, |this, _| this.draft_mcp_generation) > before,
+            "opening + asks again"
+        );
+        // That read fails too.
+        failed(&chat, cx);
+        press(cx, "add-integrations");
+        assert_eq!(settings.get(), 0, "no trip to Settings for a list not read");
+        assert_eq!(
+            chat.read_with(cx, |this, _| this.add_page),
+            Some(crate::ui::chat::composer_frame::AddPage::Integrations)
+        );
+        failed(&chat, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("add-integrations-unavailable").is_some(),
+            "the page says it could not list them"
+        );
+        assert!(cx.debug_bounds("add-integrations-none").is_none());
+
+        // A list that came back empty sends the user to Settings.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        chat.update(cx, |this, cx| {
+            this.draft_mcp_generation += 1;
+            this.draft_mcp_failed = false;
+            this.draft_mcp_defaults = Some(Vec::new());
+            this.set_session_mcp(Vec::new());
+            cx.notify();
+        });
+        let before = chat.read_with(cx, |this, _| this.draft_mcp_generation);
+        press(cx, "composer-add");
+        assert_eq!(
+            chat.read_with(cx, |this, _| this.draft_mcp_generation),
+            before,
+            "a known list is not read again"
+        );
+        press(cx, "add-integrations");
+        assert_eq!(settings.get(), 1);
+    }
+
     /// Compact on a task too short to summarize says so plainly; any other
     /// refusal still reads as a failed compaction.
     #[test]
@@ -10933,6 +11418,23 @@ mod state_tests {
         assert_eq!(
             nothing,
             crate::ui::i18n::UiText::key("chat-nothing-to-compact")
+        );
+        // A host from before the codes says it in English alone.
+        let legacy = compaction_refused_notice(UiFailure::from(crate::backend::HostFailure::from(
+            maple_agent::agent::NOTHING_TO_COMPACT_ERROR,
+        )));
+        assert_eq!(
+            legacy,
+            crate::ui::i18n::UiText::key("chat-nothing-to-compact")
+        );
+        // Another window's compaction runs: this one is not a failure either.
+        let running = compaction_refused_notice(UiFailure::from(crate::backend::HostFailure::new(
+            "already-compacting",
+            maple_agent::agent::ALREADY_COMPACTING_ERROR,
+        )));
+        assert_eq!(
+            running,
+            crate::ui::i18n::UiText::key("chat-already-compacting")
         );
         let failed = compaction_refused_notice(UiFailure::from("the model refused"));
         assert!(

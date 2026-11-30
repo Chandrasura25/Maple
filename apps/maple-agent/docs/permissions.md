@@ -14,7 +14,11 @@ a change is on its way to the computer, the composer starts nothing new: Send,
 Steer, a skill and a queued message's send-now button wait, disabled, and Enter
 keeps the draft, so no new message starts under the mode the change replaces.
 A turn already running keeps the mode the computer has until the change lands.
-Once the change lands, or is refused, send again. If another window changes the
+Once the change lands, or is refused, send again. If its answer is lost on the
+way back, as when the connection drops or the reply times out once the change
+was sent, the computer may have made it: the chip shows whichever of the two
+modes allows more, and the task starts nothing until Maple reads which mode the
+task has. If another window changes the
 mode at the same moment and the order of the two can't be told, the chip shows
 the one that allows more until the computer next reports the task, so it never
 shows less access than the task may have. A new task starts in the mode last
@@ -82,7 +86,10 @@ so an identical call is judged again.
 
 A request names its call by the model's id for it, which the call's transcript
 row also carries, so the transcript marks the step that waits and keeps the
-answer on that step. A request from a host without the id marks no step.
+answer on that step. A request from a host without the id marks no step. It
+also names the mode its call was judged in, and its card says that mode
+asked, even after the task's mode has changed; from a host that does not
+send it, the card names no mode.
 
 Starting an external agent is an ordinary tool call and is judged like any
 other. Codex and Claude Code then keep their own sandbox and approval systems.

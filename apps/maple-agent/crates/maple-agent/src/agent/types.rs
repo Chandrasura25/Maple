@@ -408,6 +408,28 @@ pub struct AgentPermissionPrompt {
     /// none, and the request then marks no row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    /// The mode the call was judged in, the one the card says asked; the
+    /// task's mode may change while the request waits. None from a host
+    /// from before this field, and for a mode this build does not know.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_permission_mode"
+    )]
+    pub mode: Option<AgentPermissionMode>,
+}
+
+/// A mode a newer host names must not cost this build the whole request.
+fn known_permission_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AgentPermissionMode>, D::Error> {
+    let mode = Option::<String>::deserialize(deserializer)?;
+    Ok(match mode.as_deref() {
+        Some("readOnly") => Some(AgentPermissionMode::ReadOnly),
+        Some("auto") => Some(AgentPermissionMode::Auto),
+        Some("fullAccess") => Some(AgentPermissionMode::FullAccess),
+        _ => None,
+    })
 }
 
 /// Why a tool call needs the user. The interface words it in its language.

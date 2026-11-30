@@ -178,6 +178,44 @@ fn scaled_parts(breakdown: &AgentContextBreakdown, total: u64) -> Vec<(ContextPa
         .collect()
 }
 
+/// The `+` menu's Integrations row while there are none to switch: it goes
+/// to Settings, and says so in its tooltip and to a screen reader.
+fn setup_hint(row: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    row.tooltip(widgets::tooltip(tr("chat-setup-integrations"), None))
+        .aria_description(tr("chat-setup-integrations"))
+}
+
+/// The `+` menu's Attach row, which also takes files dropped on the box,
+/// as its tooltip and a screen reader say.
+fn attach_hint(row: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    row.tooltip(widgets::tooltip(tr("chat-attach-drop-hint"), None))
+        .aria_description(tr("chat-attach-drop-hint"))
+}
+
+/// A conversation's attach well, which takes files dropped on it too, as
+/// it says under its name and to a screen reader.
+fn drop_hint(row: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    row.aria_description(tr("chat-attach-or-drop"))
+}
+
+/// About how wide the context card's bar is: the card's 300 px less its
+/// padding. It decides only whether the parts have room for gaps.
+const CARD_BAR_WIDTH: f32 = 276.;
+/// The narrowest the card's used part is drawn, and the narrowest a part
+/// beside others is drawn with gaps between them.
+const CARD_PART_MIN: f32 = 3.;
+/// The gap between parts of the card's bar, and before its free part.
+const CARD_PART_GAP: f32 = 2.;
+
+/// Whether `count` parts of a used part `used` of the card's bar wide can
+/// stand apart with gaps, each still `CARD_PART_MIN` wide. Narrower, they
+/// touch, so the gaps never widen the used part past its share.
+fn parts_gapped(used: f32, count: usize) -> bool {
+    count > 1
+        && used * CARD_BAR_WIDTH
+            >= count as f32 * CARD_PART_MIN + (count - 1) as f32 * CARD_PART_GAP
+}
+
 /// A token count as the card writes it: `812`, `48.6k`, `131k`, `1M`.
 pub(super) fn format_tokens(tokens: u64) -> String {
     if tokens < 1_000 {
@@ -768,11 +806,7 @@ impl ChatScreen {
                         .min_w(px(28.))
                         .flex()
                         .justify_end()
-                        .text_color(gpui::rgb(if level == ContextLevel::Room {
-                            theme::text_muted()
-                        } else {
-                            level.color()
-                        }))
+                        .text_color(gpui::rgb(level.ink()))
                         .child(percent),
                 )
             });
@@ -801,6 +835,9 @@ impl ChatScreen {
             return None;
         }
         let level = self.context_level();
+        // It waits, disabled, while another task opens or the task's mode
+        // change is on its way, as `/compact` does.
+        let available = self.compact_available();
         let button = div()
             .id("compact-now")
             .debug_selector(|| "compact-now".to_string())
@@ -815,11 +852,19 @@ impl ChatScreen {
             .rounded(STRIP_BUTTON_RADIUS)
             .text_xs()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(gpui::rgb(level.color()))
+            .text_color(gpui::rgb(level.ink()))
             .hover_bg(gpui::rgb(theme::bg_sidebar_pill()))
-            .hover(|style| style.cursor_pointer())
-            .active(|style| style.bg(gpui::rgb(theme::bg_sidebar_row_selected())))
             .tooltip(widgets::tooltip(tr("chat-slash-compact"), None))
+            .when(!available, |button| {
+                button
+                    .opacity(0.5)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(available, |button| {
+                button
+                    .hover(|style| style.cursor_pointer())
+                    .active(|style| style.bg(gpui::rgb(theme::bg_sidebar_row_selected())))
+            })
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.compact_now(cx);
             }))
@@ -837,15 +882,30 @@ impl ChatScreen {
 
     /// Ask the host what fills the task's context, for the open card. A
     /// host too old to say refuses, and the card shows the total alone.
+    /// One read at a time: each copies the task's history on the host, so
+    /// changes while one runs, such as each finished step's, read once
+    /// more when it lands.
     pub(super) fn refresh_context_breakdown(&self, cx: &mut Context<Self>) {
         let Some(session_id) = self.selected_session.clone() else {
             return;
         };
+        if self.context_breakdown_pending.get().is_some() {
+            self.context_breakdown_again.set(true);
+            return;
+        }
+        // The host breaks the context down for the task's own model, which
+        // a pick in the composer does not change until the next message.
+        let model = self
+            .sessions
+            .iter()
+            .find(|task| task.id == session_id)
+            .and_then(|task| task.model.clone());
         let backend = self.backend.clone();
         let user_id = self.user_id.clone();
         let requested = session_id.clone();
         let read = self.context_breakdown_reads.get() + 1;
         self.context_breakdown_reads.set(read);
+        self.context_breakdown_pending.set(Some(read));
         self.call_semantic(
             async move {
                 backend
@@ -856,14 +916,38 @@ impl ChatScreen {
                     .await
             },
             cx,
-            move |this, result, cx| this.land_context_breakdown(&session_id, read, result, cx),
+            move |this, result, cx| {
+                this.land_context_breakdown(&session_id, model.as_deref(), read, result, cx)
+            },
         );
     }
 
-    /// The answer to breakdown read `read`, asked for `session_id`.
+    /// The answer to breakdown read `read`, asked for `session_id` while
+    /// the task's model was `model`. Changes that came while it ran read
+    /// again now.
     pub(super) fn land_context_breakdown(
         &mut self,
         session_id: &str,
+        model: Option<&str>,
+        read: u64,
+        result: Result<Option<maple_agent::agent::AgentContextBreakdown>, crate::ui::task::Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_context_breakdown(session_id, model, read, result, cx);
+        if self.context_breakdown_pending.get() == Some(read) {
+            self.context_breakdown_pending.set(None);
+            if self.context_breakdown_again.replace(false)
+                && self.popup.is_open(&ChatPopup::Context)
+            {
+                self.refresh_context_breakdown(cx);
+            }
+        }
+    }
+
+    fn apply_context_breakdown(
+        &mut self,
+        session_id: &str,
+        model: Option<&str>,
         read: u64,
         result: Result<Option<maple_agent::agent::AgentContextBreakdown>, crate::ui::task::Failure>,
         cx: &mut Context<Self>,
@@ -898,9 +982,14 @@ impl ChatScreen {
             }
         };
         self.context_breakdown_landed = read;
-        if self.context_breakdown != breakdown || self.context_breakdown_later != later {
+        let model = model.map(str::to_owned);
+        if self.context_breakdown != breakdown
+            || self.context_breakdown_later != later
+            || self.context_breakdown_model != model
+        {
             self.context_breakdown = breakdown;
             self.context_breakdown_later = later;
+            self.context_breakdown_model = model;
             cx.notify();
         }
     }
@@ -1208,21 +1297,38 @@ impl ChatScreen {
                         menu.item(self.integration_item(server, move |row| arrive(row, index + 1)));
                 }
                 if !any {
+                    // None to switch only once the list says so; until then
+                    // it is on its way, or could not be read.
+                    let (id, empty) = match (self.integrations_unknown(), self.draft_mcp_failed) {
+                        (false, _) => ("add-integrations-none", "chat-no-integrations"),
+                        (true, false) => ("add-integrations-loading", "chat-integrations-loading"),
+                        (true, true) => (
+                            "add-integrations-unavailable",
+                            "chat-integrations-unavailable",
+                        ),
+                    };
                     menu = menu.child(
                         div()
+                            .debug_selector(move || id.to_string())
                             .px_3()
                             .py_2()
                             .text_sm()
                             .text_color(gpui::rgb(theme::text_muted()))
-                            .child(gpui::text!(tr("chat-no-integrations"))),
+                            .child(gpui::text!(tr(empty))),
                     );
                 }
                 menu.pinned(self.manage_integrations_item())
             }
             None => {
                 let usable = self.usable_integrations().next().is_some();
-                let integrations = if usable {
-                    let summary = if self.mcp_enabled_count == 0 {
+                // Integrations not listed yet may still have some to switch,
+                // so the row turns to their page, which reads them again,
+                // rather than send the user to set some up.
+                let unknown = !usable && self.integrations_unknown();
+                let integrations = if usable || unknown {
+                    let summary = if unknown {
+                        SharedString::default()
+                    } else if self.mcp_enabled_count == 0 {
                         tr("chat-integrations-summary-none")
                     } else {
                         self.messages.get(
@@ -1230,8 +1336,13 @@ impl ChatScreen {
                             [("count", self.mcp_enabled_count.into())],
                         )
                     };
-                    // The count shows beside the name, and is read after it.
-                    let description = summary.clone();
+                    // The count shows beside the name, and is read after it;
+                    // a list not read yet says why it has none.
+                    let description = match (unknown, self.draft_mcp_failed) {
+                        (false, _) => summary.clone(),
+                        (true, false) => tr("chat-integrations-loading"),
+                        (true, true) => tr("chat-integrations-unavailable"),
+                    };
                     MenuItem::new(
                         "add-integrations",
                         tr("chat-integrations"),
@@ -1272,11 +1383,8 @@ impl ChatScreen {
                     )
                     .icon("puzzle")
                     .aside(widgets::navigate_mark(theme::text_muted()))
-                    // One style for the row, so its entrance keeps the tooltip.
-                    .style(move |row| {
-                        arrive(row, 1)
-                            .tooltip(widgets::tooltip(tr("chat-setup-integrations"), None))
-                    })
+                    // One style for the row, so its entrance keeps the hint.
+                    .style(move |row| setup_hint(arrive(row, 1)))
                 };
                 // Left and Right work the row they are on: they step the mode
                 // on its control, Right turns to the Integrations page from
@@ -1290,7 +1398,8 @@ impl ChatScreen {
                         } else if delta > 0
                             && highlighted == Some(gpui::ElementId::from("add-integrations"))
                             // With none to switch, the row opens Settings instead.
-                            && this.usable_integrations().next().is_some()
+                            && (this.usable_integrations().next().is_some()
+                                || this.integrations_unknown())
                         {
                             this.turn_add_page(Some(AddPage::Integrations), true, cx);
                             this.refresh_session_mcp(cx);
@@ -1309,10 +1418,7 @@ impl ChatScreen {
                             },
                         )
                         .icon("paperclip")
-                        .style(move |row| {
-                            arrive(row, 2)
-                                .tooltip(widgets::tooltip(tr("chat-attach-drop-hint"), None))
-                        }),
+                        .style(move |row| attach_hint(arrive(row, 2))),
                     )
             }
         }
@@ -1428,7 +1534,8 @@ impl ChatScreen {
                 ),
         )
         .style(move |row| {
-            row.group("attach-well")
+            drop_hint(row)
+                .group("attach-well")
                 .h(px(132.))
                 .justify_center()
                 .rounded(theme::RADIUS_MD)
@@ -1523,10 +1630,15 @@ impl ChatScreen {
                 .note(reason)
                 .style(move |row| row.aria_description(description));
         }
+        // Another task is opening, or the task's mode is still changing:
+        // it waits a moment, as Send does.
+        if !self.compact_available() {
+            return item.enabled(false);
+        }
         match self.context_level() {
             ContextLevel::Room => item,
             level => {
-                let color = level.color();
+                let color = level.ink();
                 item.style(move |row| row.text_color(gpui::rgb(color)))
             }
         }
@@ -1536,13 +1648,18 @@ impl ChatScreen {
         let (total, window_tokens) = self.context_counts();
         let level = self.context_level();
         let parts = self.context_parts();
-        // Where the task compacts, once the host has said, for the window
+        // Where the task compacts, once the host has said, for the model
         // the bar shows. After a model pick the host's threshold is still
         // the task's model's until the next message, so the card claims
-        // nothing about it then, nor for a window the host does not know.
+        // nothing about it then, even for a model of the same window, nor
+        // for a window the host does not know.
+        let same_model = self.context_breakdown_model.is_some()
+            && self.context_breakdown_model == self.selected_model;
         let threshold = self
             .context_breakdown
-            .filter(|breakdown| breakdown.window > 0 && breakdown.window == window_tokens)
+            .filter(|breakdown| {
+                same_model && breakdown.window > 0 && breakdown.window == window_tokens
+            })
             .map(|breakdown| breakdown.compact_at);
         let compact_at = threshold.flatten();
         // A threshold of zero compacts after any step.
@@ -1568,44 +1685,46 @@ impl ChatScreen {
             }
         };
         let hover = self.context_hover;
-        let segments = if parts.is_empty() {
-            // What fills the window is not known: one bar in the meter's own
-            // colour, which no part has.
-            vec![
-                div()
-                    .h_full()
-                    .flex_shrink(1.)
-                    .min_w(px(3.))
-                    .w(relative(share(total) * grown))
-                    .bg(gpui::rgb(level.color()))
-                    .into_any_element(),
-            ]
-        } else {
-            parts
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(order, (part, tokens))| {
-                    let dimmed = hover.is_some_and(|hovered| hovered != part);
-                    motion::animated(
-                        ("context-segment", order),
-                        if dimmed { 0.32 } else { 1. },
-                        motion::HOVER,
-                        move |strength| {
-                            div()
-                                .h_full()
-                                .flex_shrink(1.)
-                                .min_w(px(3.))
-                                .w(relative(share(tokens) * grown))
-                                .bg(gpui::rgb(part.color()))
-                                .opacity(strength)
-                                .into_any_element()
-                        },
-                    )
-                    .into_any_element()
-                })
-                .collect::<Vec<_>>()
-        };
+        // The used part is as wide as its share of the window, however
+        // small, and the parts divide it by their tokens, so they never
+        // stretch it past what the total says.
+        let used = share(total).min(1.);
+        let gapped = parts_gapped(used, parts.len());
+        let parts_total = parts.iter().map(|(_, tokens)| *tokens).sum::<u64>().max(1);
+        let segments = parts
+            .iter()
+            .copied()
+            .enumerate()
+            .map(move |(order, (part, tokens))| {
+                let dimmed = hover.is_some_and(|hovered| hovered != part);
+                motion::animated(
+                    ("context-segment", order),
+                    if dimmed { 0.32 } else { 1. },
+                    motion::HOVER,
+                    move |strength| {
+                        div()
+                            .h_full()
+                            .flex_basis(px(0.))
+                            .flex_grow(tokens as f32 / parts_total as f32)
+                            .min_w_0()
+                            .bg(gpui::rgb(part.color()))
+                            .opacity(strength)
+                            .into_any_element()
+                    },
+                )
+            });
+        let used_bar = div()
+            .debug_selector(|| "context-card-used".to_string())
+            .h_full()
+            .flex()
+            .when(gapped, |bar| bar.gap(px(CARD_PART_GAP)))
+            .min_w(px(CARD_PART_MIN))
+            .w(relative(used * grown))
+            .overflow_hidden()
+            // What fills the window is not known: one bar in the meter's
+            // own colour, which no part has.
+            .when(parts.is_empty(), |bar| bar.bg(gpui::rgb(level.color())))
+            .children(segments);
         let tick = compact_at
             .filter(|at| *at > 0 && *at < window_tokens)
             .map(|at| {
@@ -1732,7 +1851,7 @@ impl ChatScreen {
                             .text_color(gpui::rgb(if level == ContextLevel::Room {
                                 theme::text_heading()
                             } else {
-                                level.color()
+                                level.ink()
                             }))
                             .child(gpui::text!(format_percent(total, window_tokens))),
                     )
@@ -1757,12 +1876,13 @@ impl ChatScreen {
                     .mb_3()
                     .child(
                         div()
+                            .debug_selector(|| "context-card-meter".to_string())
                             .h(px(10.))
                             .flex()
-                            .gap(px(2.))
+                            .gap(px(CARD_PART_GAP))
                             .rounded(px(5.))
                             .overflow_hidden()
-                            .children(segments)
+                            .child(used_bar)
                             .child(
                                 div()
                                     .h_full()
@@ -1901,6 +2021,49 @@ mod tests {
             StripFit::Icons,
             "the last fit when nothing fits"
         );
+    }
+
+    /// The card's used part is as wide as the share the total takes,
+    /// however many parts divide it: parts too narrow to stand apart at
+    /// 3 px each, with 2 px between them, touch rather than widen it.
+    #[test]
+    fn the_parts_never_widen_the_used_part() {
+        // Four parts filling 1% of the window: under 3 px of the 276.
+        assert!(!parts_gapped(0.01, 4));
+        // 4 × 3 px and 3 gaps of 2 px is 18 px, 6.5% of the bar.
+        assert!(!parts_gapped(17.9 / CARD_BAR_WIDTH, 4));
+        assert!(parts_gapped(18. / CARD_BAR_WIDTH, 4));
+        assert!(parts_gapped(0.4, 4));
+        // A single part needs no gap.
+        assert!(!parts_gapped(0.4, 1));
+        assert!(!parts_gapped(0.4, 0));
+    }
+
+    /// The attach rows' hints reach a screen reader: the Integrations row
+    /// says it goes to Settings, and Attach and the well that files can be
+    /// dropped.
+    #[test]
+    fn the_add_menus_hints_are_descriptions() {
+        use gpui::Element as _;
+        let _locale = crate::ui::i18n::TestLocalizationGuard::enable();
+        for (row, hint) in [
+            (
+                setup_hint(div().id("add-integrations").role(gpui::Role::MenuItem)),
+                "chat-setup-integrations",
+            ),
+            (
+                attach_hint(div().id("add-attach").role(gpui::Role::MenuItem)),
+                "chat-attach-drop-hint",
+            ),
+            (
+                drop_hint(div().id("attach-well").role(gpui::Role::MenuItem)),
+                "chat-attach-or-drop",
+            ),
+        ] {
+            let mut node = gpui::accesskit::Node::new(gpui::Role::MenuItem);
+            row.write_a11y_info(&mut node);
+            assert_eq!(node.description(), Some(tr(hint).as_ref()), "{hint}");
+        }
     }
 
     /// The card's parts come from estimates, but they always add up to

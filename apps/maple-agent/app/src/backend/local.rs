@@ -3888,6 +3888,8 @@ fn credit_amount_failure(error: crate::billing::CreditAmountError) -> HostFailur
 fn compaction_failure(error: String) -> HostFailure {
     if error == maple_agent::agent::NOTHING_TO_COMPACT_ERROR {
         HostFailure::new("nothing-to-compact", error)
+    } else if error == maple_agent::agent::ALREADY_COMPACTING_ERROR {
+        HostFailure::new("already-compacting", error)
     } else {
         HostFailure::from(error)
     }
@@ -3909,6 +3911,8 @@ mod tests {
             nothing.message,
             maple_agent::agent::NOTHING_TO_COMPACT_ERROR
         );
+        let running = compaction_failure(maple_agent::agent::ALREADY_COMPACTING_ERROR.into());
+        assert_eq!(running.code, "already-compacting");
         let failed = compaction_failure("Compaction failed: the model refused".into());
         assert_eq!(failed.code, "unknown", "any other refusal stays a failure");
     }

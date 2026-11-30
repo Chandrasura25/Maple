@@ -502,6 +502,22 @@ pub(super) struct Runs {
     state: Mutex<RunsState>,
     /// Notified whenever a run ends.
     finished: Notify,
+    /// The tasks compacting at the user's request (`compact_session`),
+    /// which no run owns. One at a time per task, so a second request,
+    /// from another window, cannot stop the first.
+    compactions: Mutex<HashSet<String>>,
+}
+
+/// A task's compaction at the user's request, until it ends.
+pub(super) struct ManualCompaction<'a> {
+    runs: &'a Runs,
+    session_id: String,
+}
+
+impl Drop for ManualCompaction<'_> {
+    fn drop(&mut self) {
+        lock(&self.runs.compactions).remove(&self.session_id);
+    }
 }
 
 #[derive(Default)]
@@ -674,6 +690,17 @@ impl Runs {
 
     pub(super) fn is_running(&self, session_id: &str) -> bool {
         self.state().run_of(session_id).is_some()
+    }
+
+    /// Mark `session_id` as compacting at the user's request, unless it
+    /// already is; the mark goes with the answer.
+    pub(super) fn begin_compaction(&self, session_id: &str) -> Option<ManualCompaction<'_>> {
+        lock(&self.compactions)
+            .insert(session_id.to_string())
+            .then(|| ManualCompaction {
+                runs: self,
+                session_id: session_id.to_string(),
+            })
     }
 
     pub(super) fn queue_snapshot(&self, session_id: &str) -> AgentDesktopQueueSnapshot {

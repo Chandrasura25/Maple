@@ -167,12 +167,23 @@ impl ContextLevel {
         }
     }
 
-    /// The level's ink: the bar's fill, the percentage, Compact.
+    /// The level's fill: the bar's, and the card's while its parts are not
+    /// known.
     pub(super) fn color(self) -> u32 {
         match self {
             Self::Room => theme::meter_quiet(),
             Self::Near => theme::status_warning(),
             Self::Full => theme::status_error(),
+        }
+    }
+
+    /// The level's words, the percentage and Compact, which small text
+    /// needs to read at 4.5:1 on the tray and the card.
+    pub(super) fn ink(self) -> u32 {
+        match self {
+            Self::Room => theme::text_muted(),
+            Self::Near => theme::status_warning(),
+            Self::Full => theme::context_full_ink(),
         }
     }
 }
@@ -504,6 +515,12 @@ impl ChatScreen {
         })
     }
 
+    /// A new task's integrations have not been listed: their read is on its
+    /// way, or failed (`draft_mcp_failed`). None to switch is not known.
+    pub(super) fn integrations_unknown(&self) -> bool {
+        self.draft && self.selected_session.is_none() && self.draft_mcp_defaults.is_none()
+    }
+
     /// A new task shows its integrations beside the model once any is on,
     /// and keeps the token while its menu is open, so switching the last
     /// one off does not pull the menu away.
@@ -549,6 +566,11 @@ impl ChatScreen {
             self.add_page = None;
             self.add_page_turned = None;
             self.popup.open(ChatPopup::Add, cx);
+            // Integrations not listed yet, as after a read that failed,
+            // are asked for again.
+            if self.integrations_unknown() {
+                self.refresh_session_mcp(cx);
+            }
         }
     }
 
@@ -794,6 +816,13 @@ impl ChatScreen {
         tokens
     }
 
+    /// Dictation is opening the microphone or turning a recording into
+    /// text, which lands in the draft: the round button is busy, and the
+    /// draft waits to send until the text is in.
+    pub(super) fn dictation_busy(&self) -> bool {
+        self.transcribing || self.recording_starting
+    }
+
     /// What the round button does now, from the draft and the run.
     pub(super) fn primary_action(
         &self,
@@ -810,7 +839,7 @@ impl ChatScreen {
             self.composer_is_command || (self.btw.is_some() && self.composer_side_question);
         if self.recording {
             PrimaryAction::Recording
-        } else if self.transcribing || self.recording_starting {
+        } else if self.dictation_busy() {
             PrimaryAction::Busy
         } else if running && !self.booting && !pending_create && !drafting {
             PrimaryAction::Stop

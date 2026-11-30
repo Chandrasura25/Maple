@@ -1512,6 +1512,8 @@ chat-choose-folder-menu = Use existing folder…
 chat-recent-projects = Recent projects
 chat-scratch-switched-computers = Message not sent: you switched computers. Send again to continue.
 chat-no-integrations = No integrations available for this task.
+chat-integrations-loading = Loading integrations…
+chat-integrations-unavailable = Could not list integrations. Open + to try again.
 chat-setup-integrations = Set up in Settings → Integrations
 chat-manage-integrations = Manage integrations…
 chat-side-thread-hint = Side thread; messages stay here until Esc
@@ -1768,12 +1770,15 @@ chat-send-unknown = Send outcome is still unknown. Your message and files are re
 # $message is the underlying error, which may be untranslated.
 chat-compaction-failed = Compaction failed: { $message }
 chat-nothing-to-compact = Nothing to compact yet
+chat-already-compacting = This task is already compacting
 # $query is the text the user typed.
 chat-no-model-match = No model matches “{ $query }”
 # $message is the underlying error, which may be untranslated.
 chat-answer-failed = Could not deliver the answer: { $message }
 # $message is the underlying error, which may be untranslated.
 chat-mode-failed = Could not change the mode: { $message }
+# $message is the underlying error, which may be untranslated.
+chat-mode-unconfirmed = Could not confirm the mode change: { $message }
 chat-copy-link = Copy Link
 chat-copy = Copy
 chat-select-all = Select all

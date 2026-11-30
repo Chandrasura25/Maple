@@ -1510,6 +1510,8 @@ chat-choose-folder-menu = Vorhandenen Ordner verwenden…
 chat-recent-projects = Zuletzt verwendete Projekte
 chat-scratch-switched-computers = Nachricht nicht gesendet: Du hast den Computer gewechselt. Sende sie erneut, um fortzufahren.
 chat-no-integrations = Für diese Aufgabe sind keine Integrationen verfügbar.
+chat-integrations-loading = Integrationen werden geladen…
+chat-integrations-unavailable = Integrationen konnten nicht aufgelistet werden. Öffne +, um es erneut zu versuchen.
 chat-setup-integrations = Unter Einstellungen → Integrationen einrichten
 chat-manage-integrations = Integrationen verwalten…
 # $count is the number of integrations turned on for the task. Shown beside a
@@ -1756,12 +1758,14 @@ chat-send-unknown = Das Sendeergebnis ist noch unbekannt. Deine Nachricht und Da
 # $message is the underlying error, which may be untranslated.
 chat-compaction-failed = Komprimierung fehlgeschlagen: { $message }
 chat-nothing-to-compact = Noch nichts zu komprimieren
+chat-already-compacting = Diese Aufgabe wird bereits komprimiert
 # $query is the text the user typed.
 chat-no-model-match = Kein Modell entspricht „{ $query }“
 # $message is the underlying error, which may be untranslated.
 chat-answer-failed = Antwort konnte nicht zugestellt werden: { $message }
 # $message is the underlying error, which may be untranslated.
 chat-mode-failed = Modus konnte nicht geändert werden: { $message }
+chat-mode-unconfirmed = Die Modusänderung konnte nicht bestätigt werden: { $message }
 chat-copy-link = Link kopieren
 chat-copy = Kopieren
 chat-select-all = Alles auswählen
