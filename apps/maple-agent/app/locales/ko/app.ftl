@@ -1478,7 +1478,6 @@ chat-integrations-summary-none = 없음
 chat-integrations-summary-on = { $count }개 켜짐
 chat-add = 권한, 연동, 파일
 chat-attach-drop-hint = 입력창 아무 곳에나 놓아도 돼요
-chat-attach-choose = 파일 또는 이미지 선택
 chat-attach-drop = 놓으면 첨부돼요
 chat-attach-or-drop = 또는 여기에 놓기
 chat-attach-paste = 이미지 붙여넣기

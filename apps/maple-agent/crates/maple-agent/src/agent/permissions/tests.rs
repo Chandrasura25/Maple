@@ -256,8 +256,8 @@ fn a_prompt_without_a_call_id_reads_and_writes_as_before() {
 
 /// A request names the mode its call was judged in, so its card still says
 /// which mode asked once the task's mode has changed. A request from a host
-/// before the field, or naming a mode this build does not know, reads as
-/// naming none rather than failing.
+/// before the field, naming a mode this build does not know, or with a
+/// mode that is not a name at all, reads as naming none rather than failing.
 #[test]
 fn a_prompt_names_the_mode_that_asked() {
     let question = card_question(
@@ -275,15 +275,20 @@ fn a_prompt_names_the_mode_that_asked() {
         serde_json::from_value::<AgentPermissionPrompt>(sent).unwrap(),
         prompt
     );
-    let later = json!({
-        "reason": "sendsOut", "tool": "bash", "action": "git push", "mode": "a later mode"
-    });
-    assert_eq!(
-        serde_json::from_value::<AgentPermissionPrompt>(later)
-            .unwrap()
-            .mode,
-        None
-    );
+    for mode in [
+        json!("a later mode"),
+        json!(2),
+        json!({"name": "auto"}),
+        json!(null),
+    ] {
+        let later = json!({
+            "reason": "sendsOut", "tool": "bash", "action": "git push", "mode": mode
+        });
+        let prompt = serde_json::from_value::<AgentPermissionPrompt>(later)
+            .unwrap_or_else(|error| panic!("a prompt with mode {mode}: {error}"));
+        assert_eq!(prompt.mode, None, "{mode}");
+        assert_eq!(prompt.action, "git push");
+    }
 }
 
 #[test]

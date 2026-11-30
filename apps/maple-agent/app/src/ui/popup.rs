@@ -608,16 +608,7 @@ impl<V: 'static, K: Clone + PartialEq + 'static> Popup<V, K> {
                         .child(text)
                         .into_any_element(),
                 ),
-                Entry::Separator => children.push(
-                    div()
-                        // A menu taller than its limit scrolls, and a column
-                        // that overflows would shrink this line to nothing.
-                        .flex_none()
-                        .my_1()
-                        .h(px(1.))
-                        .bg(gpui::rgb(theme::border()))
-                        .into_any_element(),
-                ),
+                Entry::Separator => children.push(separator_line().into_any_element()),
                 Entry::Element(element) => children.push(element),
             }
         }
@@ -646,13 +637,7 @@ impl<V: 'static, K: Clone + PartialEq + 'static> Popup<V, K> {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .flex_none()
-                            .my_1()
-                            .h(px(1.))
-                            .bg(gpui::rgb(theme::border())),
-                    )
+                    .child(separator_line())
                     .children(pinned_rows)
                     .children(footer)
                     .into_any_element(),
@@ -1429,6 +1414,17 @@ struct Pick<V: 'static> {
     submenu: bool,
     initial: Option<char>,
     child: usize,
+}
+
+/// The line between a menu's groups, and above its pinned rows.
+fn separator_line() -> Div {
+    div()
+        // A menu taller than its limit scrolls, and a column that overflows
+        // would shrink this line to nothing.
+        .flex_none()
+        .my_1()
+        .h(px(1.))
+        .bg(gpui::rgb(theme::border()))
 }
 
 /// The lowercase letter `text` starts with, for type-ahead.

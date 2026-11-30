@@ -17,7 +17,6 @@ chat-archive-task 84ae8fab5ea55642
 chat-archived 1e783c21be428a3f
 chat-archived-count 5c49471437e24284
 chat-attach 482e92e0cb47fd17
-chat-attach-choose 88111564860e012b
 chat-attach-drop bf40ed979e9ddc57
 chat-attach-drop-hint 30a8d8becaba523a
 chat-attach-or-drop e1e30f52972bf694

@@ -93,6 +93,61 @@ pub(super) type PermissionsWidth = std::cell::RefCell<
     )>,
 >;
 
+/// A value worked out from `key`, kept until `key` changes, so a render
+/// reads it rather than formatting it again.
+pub(super) struct Remembered<K, V>(std::cell::RefCell<Option<(K, V)>>);
+
+impl<K, V> Default for Remembered<K, V> {
+    fn default() -> Self {
+        Self(std::cell::RefCell::new(None))
+    }
+}
+
+impl<K: PartialEq, V: Clone> Remembered<K, V> {
+    fn get(&self, key: K, make: impl FnOnce() -> V) -> V {
+        if let Some((known, value)) = &*self.0.borrow()
+            && *known == key
+        {
+            return value.clone();
+        }
+        let value = make();
+        *self.0.borrow_mut() = Some((key, value.clone()));
+        value
+    }
+}
+
+/// The strip's and the context card's words, written again only when what
+/// they say changes (the counts, the integrations on, or the language),
+/// not on every render.
+#[derive(Default)]
+pub(super) struct StripWords {
+    context: Remembered<(Locale, u64, u64), ContextWords>,
+    compacts_at: Remembered<(Locale, u64, u64), SharedString>,
+    legend: Remembered<Parts, std::rc::Rc<[SharedString]>>,
+    integrations: Remembered<IntegrationsShown, SharedString>,
+    count: Remembered<usize, SharedString>,
+}
+
+type Locale = fluent_templates::LanguageIdentifier;
+
+/// The card's parts and their tokens, in the window's order.
+type Parts = std::rc::Rc<[(ContextPart, u64)]>;
+
+/// What the integrations' tooltip says it from: the language, how many are
+/// on and their names, and whether any could be.
+type IntegrationsShown = (Locale, usize, SharedString, bool);
+
+/// How full the window is, in the bar's and the card's words.
+#[derive(Clone)]
+struct ContextWords {
+    /// `48%`.
+    percent: SharedString,
+    /// The bar's name and tooltip, which say near the limit that it is.
+    label: SharedString,
+    /// The card's `48.6k of 128k tokens`.
+    of: SharedString,
+}
+
 /// The permissions menus' width: the widest mode note on one line.
 fn measure_permissions_menu(window: &Window, messages: &MessageCache) -> gpui::Pixels {
     // The note's `text_xs`, in the app's body face.
@@ -196,6 +251,12 @@ fn attach_hint(row: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
 /// it says under its name and to a screen reader.
 fn drop_hint(row: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     row.aria_description(tr("chat-attach-or-drop"))
+}
+
+/// The attach well's title: its name, shown and read aloud alike, so a
+/// screen reader, Voice Control and Cua find the words on screen.
+fn well_title() -> gpui::Text {
+    gpui::text!(tr("chat-attach"))
 }
 
 /// About how wide the context card's bar is: the card's 300 px less its
@@ -569,16 +630,25 @@ impl ChatScreen {
 
     /// What the integrations' tooltip says: the ones on, or how to get some.
     pub(super) fn integrations_tooltip(&self) -> SharedString {
-        if self.mcp_enabled_count > 0 {
-            self.messages.get(
-                "chat-integrations-on-tooltip",
-                [("names", self.integrations_on_names.to_string().into())],
-            )
-        } else if self.usable_integrations().next().is_some() {
-            tr("chat-integrations-turn-on")
-        } else {
-            tr("chat-setup-integrations")
-        }
+        let usable = self.usable_integrations().next().is_some();
+        let key = (
+            crate::ui::i18n::current_locale(),
+            self.mcp_enabled_count,
+            self.integrations_on_names.clone(),
+            usable,
+        );
+        self.strip_words.integrations.get(key, || {
+            if self.mcp_enabled_count > 0 {
+                self.messages.get(
+                    "chat-integrations-on-tooltip",
+                    [("names", self.integrations_on_names.to_string().into())],
+                )
+            } else if usable {
+                tr("chat-integrations-turn-on")
+            } else {
+                tr("chat-setup-integrations")
+            }
+        })
     }
 
     /// The integrations set up for this task's use: on, or ready to turn
@@ -618,7 +688,9 @@ impl ChatScreen {
                 // than morphing from the full one's width.
                 StripFit::Count | StripFit::Bare | StripFit::Icons => morph_text(
                     ("composer-integrations-count", 1usize),
-                    SharedString::from(self.mcp_enabled_count.to_string()),
+                    self.strip_words.count.get(self.mcp_enabled_count, || {
+                        self.mcp_enabled_count.to_string().into()
+                    }),
                 )
                 .color(gpui::rgb(ink)),
             });
@@ -731,6 +803,34 @@ impl ChatScreen {
         parts
     }
 
+    /// How full the window is, as the bar and the card write it.
+    fn context_words(&self) -> ContextWords {
+        let (tokens, limit) = self.context_counts();
+        let key = (crate::ui::i18n::current_locale(), tokens, limit);
+        self.strip_words.context.get(key, || {
+            let percent: SharedString = format_percent(tokens, limit).into();
+            let label = if self.context_level() == ContextLevel::Room {
+                self.messages.get(
+                    "chat-context-used",
+                    [("percent", percent.to_string().into())],
+                )
+            } else {
+                self.messages.get(
+                    "chat-context-near-limit",
+                    [("percent", percent.to_string().into())],
+                )
+            };
+            let of = self.messages.get(
+                "chat-context-of",
+                [
+                    ("used", format_tokens(tokens).into()),
+                    ("limit", format_tokens(limit).into()),
+                ],
+            );
+            ContextWords { percent, label, of }
+        })
+    }
+
     /// How full the window is, as the bar and card color it.
     pub(super) fn context_level(&self) -> ContextLevel {
         let (tokens, limit) = self.context_counts();
@@ -764,18 +864,8 @@ impl ChatScreen {
         if moving {
             window.request_animation_frame();
         }
-        let (tokens, limit) = self.context_counts();
-        let percent = format_percent(tokens, limit);
+        let ContextWords { percent, label, .. } = self.context_words();
         let open = self.popup.is_open(&ChatPopup::Context);
-        let label = if level == ContextLevel::Room {
-            self.messages
-                .get("chat-context-used", [("percent", percent.clone().into())])
-        } else {
-            self.messages.get(
-                "chat-context-near-limit",
-                [("percent", percent.clone().into())],
-            )
-        };
         // Without its percentage, the bar's tooltip says it.
         let worded = matches!(fit, StripFit::Full | StripFit::Count);
         let button = strip_button("context-bar", open)
@@ -1254,7 +1344,7 @@ impl ChatScreen {
         if shown.is_some_and(|shown| shown < 1.) {
             window.request_animation_frame();
         }
-        let arrive = move |row: gpui::Stateful<Div>, _order: usize| match shown {
+        let arrive = move |row: gpui::Stateful<Div>| match shown {
             Some(shown) => row.opacity(shown),
             None => row,
         };
@@ -1291,10 +1381,9 @@ impl ChatScreen {
                     )
                     .separator();
                 let mut any = false;
-                for (index, server) in self.usable_integrations().enumerate() {
+                for server in self.usable_integrations() {
                     any = true;
-                    menu =
-                        menu.item(self.integration_item(server, move |row| arrive(row, index + 1)));
+                    menu = menu.item(self.integration_item(server, arrive));
                 }
                 if !any {
                     // None to switch only once the list says so; until then
@@ -1372,7 +1461,7 @@ impl ChatScreen {
                                 theme::text_muted(),
                             )),
                     )
-                    .style(move |row| arrive(row, 1).aria_description(description))
+                    .style(move |row| arrive(row).aria_description(description))
                 } else {
                     MenuItem::new(
                         "add-integrations",
@@ -1384,7 +1473,7 @@ impl ChatScreen {
                     .icon("puzzle")
                     .aside(widgets::navigate_mark(theme::text_muted()))
                     // One style for the row, so its entrance keeps the hint.
-                    .style(move |row| setup_hint(arrive(row, 1)))
+                    .style(move |row| setup_hint(arrive(row)))
                 };
                 // Left and Right work the row they are on: they step the mode
                 // on its control, Right turns to the Integrations page from
@@ -1418,7 +1507,7 @@ impl ChatScreen {
                             },
                         )
                         .icon("paperclip")
-                        .style(move |row| attach_hint(arrive(row, 2))),
+                        .style(move |row| attach_hint(arrive(row))),
                     )
             }
         }
@@ -1506,7 +1595,7 @@ impl ChatScreen {
                                 .group_drag_over::<gpui::ExternalPaths>("attach-well", |style| {
                                     style.opacity(0.)
                                 })
-                                .child(tr("chat-attach-choose")),
+                                .child(well_title()),
                         )
                         .child(
                             div()
@@ -1519,6 +1608,8 @@ impl ChatScreen {
                                 .group_drag_over::<gpui::ExternalPaths>("attach-well", |style| {
                                     style.opacity(1.)
                                 })
+                                // Not `text!`: it shows only while files are
+                                // over the well, and would be read at any time.
                                 .child(tr("chat-attach-drop")),
                         ),
                 )
@@ -1530,7 +1621,7 @@ impl ChatScreen {
                         .group_drag_over::<gpui::ExternalPaths>("attach-well", |style| {
                             style.opacity(0.)
                         })
-                        .child(tr("chat-attach-or-drop")),
+                        .child(gpui::text!(tr("chat-attach-or-drop"))),
                 ),
         )
         .style(move |row| {
@@ -1542,6 +1633,8 @@ impl ChatScreen {
                 .bg(gpui::rgb(theme::bg_composer_tray()))
                 .border_1()
                 .border_color(gpui::rgb(theme::border_subtle()))
+                // gpui's own hover, like the drag-over colour below: a row's
+                // style keeps no motion state, and the tile eases instead.
                 .hover(|style| style.border_color(gpui::rgb(theme::border_strong())))
                 .can_drop(|dragged, _window, _cx| {
                     dragged.downcast_ref::<gpui::ExternalPaths>().is_some()
@@ -1648,6 +1741,13 @@ impl ChatScreen {
         let (total, window_tokens) = self.context_counts();
         let level = self.context_level();
         let parts = self.context_parts();
+        let words = self.context_words();
+        let written = self.strip_words.legend.get(parts.clone(), || {
+            parts
+                .iter()
+                .map(|(_, tokens)| format_tokens(*tokens).into())
+                .collect()
+        });
         // Where the task compacts, once the host has said, for the model
         // the bar shows. After a model pick the host's threshold is still
         // the task's model's until the next message, so the card claims
@@ -1752,7 +1852,8 @@ impl ChatScreen {
             .iter()
             .copied()
             .enumerate()
-            .map(|(order, (part, tokens))| {
+            .zip(written.iter().cloned())
+            .map(|((order, (part, _)), tokens)| {
                 let dimmed = hover.is_some_and(|hovered| hovered != part);
                 div()
                     .id(("context-legend", order))
@@ -1805,7 +1906,7 @@ impl ChatScreen {
                                         .text_color(gpui::rgb(theme::text_muted()))
                                         .child(gpui::text!(
                                             id = ("context-legend-tokens", order),
-                                            format_tokens(tokens)
+                                            tokens.clone()
                                         )),
                                 )
                                 .into_any_element()
@@ -1818,9 +1919,14 @@ impl ChatScreen {
             .map(|compact_at| {
                 let note = match compact_at {
                     Some(_) if past => tr("chat-context-compacts-next"),
-                    Some(at) => self.messages.get(
-                        "chat-context-compacts-at",
-                        [("percent", format_percent(at, window_tokens).into())],
+                    Some(at) => self.strip_words.compacts_at.get(
+                        (crate::ui::i18n::current_locale(), at, window_tokens),
+                        || {
+                            self.messages.get(
+                                "chat-context-compacts-at",
+                                [("percent", format_percent(at, window_tokens).into())],
+                            )
+                        },
                     ),
                     None => tr("chat-context-compacts-off"),
                 };
@@ -1853,19 +1959,13 @@ impl ChatScreen {
                             } else {
                                 level.ink()
                             }))
-                            .child(gpui::text!(format_percent(total, window_tokens))),
+                            .child(gpui::text!(words.percent)),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(gpui::rgb(theme::text_muted()))
-                            .child(gpui::text!(self.messages.get(
-                                "chat-context-of",
-                                [
-                                    ("used", format_tokens(total).into()),
-                                    ("limit", format_tokens(window_tokens).into()),
-                                ],
-                            ))),
+                            .child(gpui::text!(words.of)),
                     ),
             )
             .child(
@@ -2064,6 +2164,20 @@ mod tests {
             row.write_a11y_info(&mut node);
             assert_eq!(node.description(), Some(tr(hint).as_ref()), "{hint}");
         }
+    }
+
+    /// The attach well's title is the name a screen reader says for it,
+    /// and is read aloud as shown, so Voice Control and Cua find the words
+    /// on screen.
+    #[test]
+    fn the_attach_wells_title_is_its_name() {
+        use gpui::Element as _;
+        let _locale = crate::ui::i18n::TestLocalizationGuard::enable();
+        let title = well_title();
+        assert_eq!(title.a11y_role(), Some(gpui::Role::Label));
+        let mut node = gpui::accesskit::Node::new(gpui::Role::Label);
+        title.write_a11y_info(&mut node);
+        assert_eq!(node.value(), Some(tr("chat-attach").as_ref()));
     }
 
     /// The card's parts come from estimates, but they always add up to

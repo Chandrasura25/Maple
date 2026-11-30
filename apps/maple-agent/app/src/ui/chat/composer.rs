@@ -713,12 +713,10 @@ impl ChatScreen {
         };
         let mut button = chip(
             "model-picker",
-            None,
             label,
             level
                 .clone()
                 .map(|level| (level, detail_color, self.thinking_epoch)),
-            true,
             self.popup.is_open(&ChatPopup::Model),
         );
         if let Some(level) = level {
@@ -2435,21 +2433,19 @@ pub(super) fn slash_entries_for(token: &str, skills: &[AgentSlashCommand]) -> Ve
         .collect()
 }
 
-/// One control in the composer chip row. `detail` is a second, quieter
-/// value after the label (the model's effort); with one, the label gives
-/// way first when the row runs out of room, so the detail stays readable.
-/// `active` means its menu is open.
+/// The model chip beside `+` in the composer, with its menu's chevron.
+/// `detail` is a second, quieter value after the label (the model's
+/// effort); with one, the label gives way first when the row runs out of
+/// room, so the detail stays readable. `active` means its menu is open.
 fn chip(
     id: &'static str,
-    leading: Option<&'static str>,
     label: impl Into<SharedString>,
     detail: Option<(SharedString, gpui::Hsla, usize)>,
-    chevron: bool,
     active: bool,
 ) -> crate::ui::motion::HoverBackground {
     let label = label.into();
     let shrinks = detail.is_some();
-    chip_frame(id, leading, label.clone(), active)
+    chip_frame(id, None, label.clone(), active)
         .when(shrinks, |el| el.min_w_0())
         .child(
             div()
@@ -2465,9 +2461,7 @@ fn chip(
                 .whitespace_nowrap()
                 .child(crate::ui::morph_text::morph_text((id, subject), detail).color(color))
         }))
-        .when(chevron, |el| {
-            el.child(icon("chevron-down", px(14.), chip_color(active)).flex_none())
-        })
+        .child(icon("chevron-down", px(14.), chip_color(active)).flex_none())
 }
 
 /// The least a long computer name shortens to in the project chip: about

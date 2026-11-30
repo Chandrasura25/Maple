@@ -1530,7 +1530,6 @@ chat-integrations-summary-none = Keine
 chat-integrations-summary-on = { $count } aktiv
 chat-add = Berechtigungen, Integrationen und Dateien
 chat-attach-drop-hint = Oder zieh sie irgendwo auf das Eingabefeld
-chat-attach-choose = Dateien oder Bilder auswählen
 chat-attach-drop = Zum Anhängen loslassen
 chat-attach-or-drop = oder hierher ziehen
 chat-attach-paste = Bild einfügen mit

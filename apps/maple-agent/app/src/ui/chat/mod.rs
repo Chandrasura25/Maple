@@ -283,6 +283,7 @@ fn compaction_refused_notice(failure: UiFailure) -> UiText {
         UiFailure::Host(host) if host.code == "already-compacting" => {
             UiText::key("chat-already-compacting")
         }
+        // The legacy path (these two arms), for hosts that predate the nothing-to-compact code.
         UiFailure::Host(host)
             if host.code == "unknown"
                 && host.message == maple_agent::agent::NOTHING_TO_COMPACT_ERROR =>
@@ -882,10 +883,11 @@ pub struct ChatScreen {
     expand_reveal: motion::Tween,
     /// The round button, from round (0) to the Queue pill (1).
     primary_width: motion::Tween,
-    /// The mic beside Send while a draft waits: folded (0) to shown (1).
+    /// The mic beside Send or Queue while a draft waits, and beside Stop
+    /// during a run: folded (0) to shown (1).
     mic_aside: motion::Tween,
     /// The composer drew a dictation control last frame: the round button
-    /// as Dictate or Recording, or the mic beside Send. Application Vim
+    /// as Dictate or Recording, or the mic beside it. Application Vim
     /// stops only on a control it can see.
     dictation_drawn: bool,
     /// When the last message went out, which lifts Send's arrow away.
@@ -901,6 +903,8 @@ pub struct ChatScreen {
     /// The card's parts of the total, worked out when the breakdown or the
     /// total changes rather than on every frame of the open card.
     context_parts: Option<composer_frame::ContextParts>,
+    /// The strip's and the card's words, written when what they say changes.
+    strip_words: composer_frame::StripWords,
     /// Reads of the selected task's context usage asked for so far, and the
     /// latest one shown: an older answer arriving after a newer one, or one
     /// for the model the composer had before, must not replace it.
@@ -1932,6 +1936,7 @@ impl ChatScreen {
             context_breakdown: None,
             context_breakdown_later: false,
             context_parts: None,
+            strip_words: Default::default(),
             context_reads: std::cell::Cell::new(0),
             context_read_landed: 0,
             context_breakdown_reads: std::cell::Cell::new(0),

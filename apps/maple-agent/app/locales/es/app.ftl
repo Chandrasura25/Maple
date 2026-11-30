@@ -1428,7 +1428,6 @@ chat-integrations-summary-on = { $count ->
 }
 chat-add = Permisos, integraciones y archivos
 chat-attach-drop-hint = O suéltalos en cualquier parte del cuadro
-chat-attach-choose = Elige archivos o imágenes
 chat-attach-drop = Suelta para adjuntar
 chat-attach-or-drop = o suéltalos aquí
 chat-attach-paste = Pega una imagen con

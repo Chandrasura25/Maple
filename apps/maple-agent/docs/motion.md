@@ -100,7 +100,7 @@ and a plain title.
 | Composer expand / shrink | height eases, `PANEL`; maximize and minimize icons cross-fade and scale, `TOGGLE` | same, reversed |
 | A field a choice reveals (Buy credits → Custom amount) | box unfolds to the field's height and the field fades in, `PANEL` | folds the same way, reversed |
 | The composer's round button (dictate, send, queue, stop, listening, busy) | fills and glyphs cross-fade, glyphs scale from 60%, `TOGGLE`; it widens into the Queue pill, `TOGGLE`; a sent message's arrow lifts 7 px as it fades; listening breathes, `LISTENING_BREATH` (1.4 s), and the wave beside the mic runs, `LISTENING_WAVE` (1.13 s) | same, reversed |
-| The mic beside Send while a draft waits | its slot opens and it slides 10 px out from under Send, `TOGGLE` | folds back the same way |
+| The mic beside Send or Queue while a draft waits, and beside Stop during a run | its slot opens and it slides 10 px out from under the round button, `TOGGLE` | folds back the same way |
 | The composer's border on focus | eases from its hairline to coral, `TOGGLE` | same, reversed |
 | The composer's expand button | fades and scales in from 80% while the pointer is over the box, `ENTER` | fades out, `HOVER` |
 | The composer's placeholder changing with the task (new task, reply, queue a follow-up) | the new one fades in, `TOGGLE` | — |

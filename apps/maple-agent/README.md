@@ -144,9 +144,10 @@ agent runtime; its desktop Agent page points users to Maple Work.
   applies to remote tasks. Ctrl+Enter (Cmd+Enter) always steers. The composer
   has one round button. With an empty field it dictates (or waits, without
   speech), and it becomes Stop while a run is active. Typing or attaching a
-  file turns it into Send, with the microphone beside it. During a run it
-  becomes Queue, or keeps the arrow when new messages steer; a built-in
-  command such as `/model` or a side question still goes at once. Queued
+  file turns it into Send. During a run it becomes Queue, or keeps the arrow
+  when new messages steer; a built-in command such as `/model` or a side
+  question still goes at once. Beside Send, Queue and Stop the microphone
+  waits, so a follow-up can be dictated during a run. Queued
   messages can be sent now, edited in the composer (ordinary submission keeps
   the message's place in the queue), or removed.
 - Sidebar search filters tasks and projects by name; Escape clears it.

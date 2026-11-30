@@ -1562,8 +1562,7 @@ chat-integrations-summary-on = { $count } on
 # The + button of a new task: it holds permissions, integrations and attach.
 chat-add = Permissions, integrations and files
 chat-attach-drop-hint = Or drop them anywhere on the box
-# The attach popover's drop zone: a title, the title while files are over it, and a line under it.
-chat-attach-choose = Choose files or images
+# The attach popover's drop zone, titled with chat-attach: its title while files are over it, and the line under it.
 chat-attach-drop = Drop to attach
 chat-attach-or-drop = or drop them here
 # Followed by the paste shortcut, such as ⌘V.
