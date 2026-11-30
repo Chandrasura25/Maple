@@ -6210,6 +6210,101 @@ mod state_tests {
         });
     }
 
+    /// A change on its way shows its spinner only once it has taken the
+    /// moment quick work gets, so one that lands at once never flashes it,
+    /// and a step that follows keeps the first's start. Its muted ink and
+    /// words say it is pending from the first frame.
+    #[gpui::test]
+    fn the_chips_spinner_waits_a_moment(cx: &mut TestAppContext) {
+        use maple_agent::agent::AgentPermissionMode::{Auto, FullAccess, ReadOnly};
+        use std::time::Duration;
+        struct Clock(std::time::Instant);
+        impl Clock {
+            fn at(&self, offset: Duration) {
+                motion::set_test_now(Some(self.0 + offset));
+            }
+        }
+        impl Drop for Clock {
+            fn drop(&mut self) {
+                motion::set_test_now(None);
+            }
+        }
+        let clock = Clock(std::time::Instant::now());
+        clock.at(Duration::ZERO);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let root = absolute_fixture_root("work");
+        let (chat, cx) = chat_window(cx, |this, _| {
+            this.project_root = Some(root.clone());
+        });
+        let spinner = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("permission-mode-menu").is_some(),
+                "the chip"
+            );
+            cx.debug_bounds("composer-mode-spinner").is_some()
+        };
+        let delay = crate::ui::chat::LOADING_SPINNER_DELAY;
+        let task = numbered(&summary_at("s1", "Task", &root), FullAccess, 1);
+        chat.update(cx, |this, cx| {
+            this.sessions = vec![task.clone()];
+            this.set_active_session(
+                task.clone(),
+                vec![user_item("u1", "hi")],
+                HashMap::new(),
+                cx,
+            );
+            // A change to Read only on its way, as a pick sends it; drawn
+            // without a request to answer it.
+            this.permission_mode = ReadOnly;
+            this.mode_saves.insert(
+                "s1".into(),
+                ModeSave {
+                    before: FullAccess,
+                    sent: ReadOnly,
+                    next: None,
+                    epoch: this.host_recovery.epoch,
+                    revision: Some(1),
+                    reported: false,
+                    since: motion::now(),
+                },
+            );
+            assert_eq!(
+                mode_button_words(this),
+                pending_words(
+                    "Permissions: changing to Read only…",
+                    "Full access still applies until the change is saved.",
+                ),
+                "pending at once"
+            );
+        });
+        assert!(!spinner(cx), "no spinner at once");
+        clock.at(delay - Duration::from_millis(1));
+        assert!(!spinner(cx), "nor just before the moment");
+        clock.at(delay);
+        assert!(spinner(cx), "a slow change shows it");
+        chat.update(cx, |this, cx| {
+            this.land_permission_mode("s1", FullAccess, Ok(numbered(&task, ReadOnly, 2)), cx);
+        });
+        assert!(!spinner(cx), "gone once it lands");
+
+        // A step behind the next change keeps that change's start.
+        clock.at(delay * 2);
+        chat.update(cx, |this, cx| {
+            this.set_permission_mode(Auto, cx);
+            this.set_permission_mode(FullAccess, cx);
+            clock.at(delay * 2 + delay / 2);
+            this.land_permission_mode("s1", ReadOnly, Ok(numbered(&task, Auto, 3)), cx);
+            assert_eq!(this.mode_saves["s1"].sent, FullAccess, "the next goes");
+            assert!(!this.mode_spinner_due(), "not yet");
+            clock.at(delay * 3 - Duration::from_millis(1));
+            assert!(!this.mode_spinner_due(), "nor just before");
+            clock.at(delay * 3);
+            assert!(this.mode_spinner_due(), "from the first step's start");
+        });
+    }
+
     /// A task page can bring another window's change before its event does.
     /// The chip follows the page at once, since the event, the same as the
     /// row by then, changes nothing; an older page leaves it.
@@ -6306,8 +6401,8 @@ mod state_tests {
     /// A change sent before a reconnect and answered after the snapshot.
     /// The answer's number may be from the computer as it was, such as
     /// before it was restored from a backup, so it only ends the change:
-    /// the chip shows the snapshot's mode, the step that waited behind it
-    /// was dropped with the snapshot, and the computer's next change lands.
+    /// the chip shows the snapshot's mode, and the computer's next change
+    /// lands.
     #[gpui::test]
     fn a_late_answer_from_before_a_reconnect_only_ends_its_change(cx: &mut TestAppContext) {
         use maple_agent::agent::AgentPermissionMode::{Auto, FullAccess, ReadOnly};
@@ -6321,14 +6416,12 @@ mod state_tests {
             this.set_active_session(task.clone(), Vec::new(), HashMap::new(), cx);
             let before = this.host_recovery.epoch;
             this.set_permission_mode(ReadOnly, cx);
-            this.set_permission_mode(Auto, cx);
             this.apply_service_event(AgentServiceEvent::HostReconnecting, cx);
             this.apply_recovery_snapshot(
                 recovery_of(numbered(&task, FullAccess, 2)),
                 this.selection_generation,
                 cx,
             );
-            assert_eq!(this.mode_saves["s1"].next, None, "the waiting step goes");
             assert_eq!(this.mode_chip().still_applies, Some(FullAccess));
             this.answer_permission_mode(
                 "s1",
@@ -6638,43 +6731,87 @@ mod state_tests {
         });
     }
 
-    /// A step waiting behind a change goes when the connection ends, not
-    /// when the next snapshot lands: the change's answer from before the
-    /// reconnect, even one that comes first, sends nothing more.
+    /// A step waiting behind a change when the connection ends is kept,
+    /// pending on the chip, and goes once the recovery's snapshot reports
+    /// the task's mode, even after the change's own late answer: against
+    /// that mode, if it differs; a task that already has it settles on it;
+    /// one the snapshot does not report keeps its mode, with a notice.
     #[gpui::test]
-    fn an_answer_before_the_snapshot_sends_no_step_picked_before(cx: &mut TestAppContext) {
+    fn a_step_queued_across_a_reconnect_goes_once_the_task_reports_its_mode(
+        cx: &mut TestAppContext,
+    ) {
         use maple_agent::agent::AgentPermissionMode::{Auto, FullAccess, ReadOnly};
         let root = absolute_fixture_root("work");
-        let (chat, cx) = chat_window(cx, |this, _| {
-            this.project_root = Some(root.clone());
-        });
-        chat.update(cx, |this, cx| {
-            let task = numbered(&summary_at("s1", "Task", &root), FullAccess, 8);
-            this.sessions = vec![task.clone()];
-            this.set_active_session(task.clone(), Vec::new(), HashMap::new(), cx);
-            let before = this.host_recovery.epoch;
-            this.set_permission_mode(ReadOnly, cx);
-            this.set_permission_mode(Auto, cx);
-            assert_eq!(this.mode_saves["s1"].next, Some(Auto));
-            this.apply_service_event(AgentServiceEvent::HostReconnecting, cx);
-            assert_eq!(this.mode_saves["s1"].next, None, "the waiting step goes");
-            assert_eq!(
-                this.mode_chip().mode,
-                ReadOnly,
-                "the change sent stays shown"
-            );
-            this.answer_permission_mode(
-                "s1",
-                FullAccess,
-                before,
-                Ok(numbered(&task, ReadOnly, 9)),
-                cx,
-            );
-            assert!(
-                !this.selected_mode_change_pending(),
-                "nothing more is on its way"
-            );
-        });
+        for case in ["differs", "already has it", "unreported"] {
+            let (chat, cx) = chat_window(cx, |this, _| {
+                this.project_root = Some(root.clone());
+            });
+            chat.update(cx, |this, cx| {
+                let task = numbered(&summary_at("s1", "Task", &root), FullAccess, 8);
+                this.sessions = vec![task.clone()];
+                this.set_active_session(task.clone(), Vec::new(), HashMap::new(), cx);
+                let before = this.host_recovery.epoch;
+                this.set_permission_mode(ReadOnly, cx);
+                this.set_permission_mode(Auto, cx);
+                this.apply_service_event(AgentServiceEvent::HostReconnecting, cx);
+                assert_eq!(this.mode_chip().mode, Auto, "the pick stays shown: {case}");
+                assert!(this.mode_chip().still_applies.is_some(), "as pending: {case}");
+                // The change's late answer ends it and sends nothing.
+                this.answer_permission_mode(
+                    "s1",
+                    FullAccess,
+                    before,
+                    Ok(numbered(&task, ReadOnly, 9)),
+                    cx,
+                );
+                assert!(this.mode_saves.is_empty(), "nothing goes yet: {case}");
+                assert!(this.selected_mode_change_pending(), "sends wait: {case}");
+                assert_eq!(this.mode_chip().mode, Auto, "{case}");
+                this.notice = None;
+                let (snapshot, generation) = match case {
+                    "differs" => (numbered(&task, ReadOnly, 2), this.selection_generation),
+                    "already has it" => (numbered(&task, Auto, 2), this.selection_generation),
+                    // The snapshot is of another selection, and lists no tasks.
+                    _ => (numbered(&task, ReadOnly, 2), this.selection_generation + 1),
+                };
+                this.apply_recovery_snapshot(recovery_of(snapshot), generation, cx);
+                let now = this.host_recovery.epoch;
+                match case {
+                    "differs" => {
+                        let save = &this.mode_saves["s1"];
+                        assert_eq!(
+                            (save.sent, save.before, save.epoch),
+                            (Auto, ReadOnly, now),
+                            "the step goes against the reported mode"
+                        );
+                        assert_eq!(this.mode_chip().mode, Auto);
+                        this.land_permission_mode("s1", ReadOnly, Ok(numbered(&task, Auto, 3)), cx);
+                        assert_eq!(this.mode_chip().still_applies, None, "it lands");
+                        assert_eq!(this.permission_mode, Auto);
+                    }
+                    "already has it" => {
+                        assert!(this.mode_saves.is_empty(), "nothing to send");
+                        assert_eq!(this.mode_chip().still_applies, None);
+                        assert_eq!(this.permission_mode, Auto);
+                    }
+                    _ => {
+                        assert!(this.mode_saves.is_empty(), "nothing sent");
+                        assert_eq!(
+                            this.notice.as_ref().map(UiText::resolve).as_deref(),
+                            Some(
+                                "Could not change the mode: the connection dropped before the change was sent. Pick it again."
+                            ),
+                            "the drop is said"
+                        );
+                        assert_eq!(this.permission_mode, FullAccess, "no less than may apply");
+                    }
+                }
+                assert!(this.carried_picks.is_empty(), "{case}");
+                if case != "differs" {
+                    assert!(!this.selected_mode_change_pending(), "{case}");
+                }
+            });
+        }
     }
 
     /// After a reconnect a pick goes on its own, never behind a change sent
@@ -6870,11 +7007,12 @@ mod state_tests {
         fence
     }
 
-    /// Files uploading across a reconnect go only under a mode the computer
-    /// has numbered since. The selected task's recovery reported its mode,
-    /// so its message goes; a background task's row, kept from before the
-    /// reconnect as a running task's is, says nothing of its mode now, so
-    /// its message stays unsent with its file.
+    /// Files uploading across a reconnect, from a computer that numbers
+    /// its modes, go only under a mode it has numbered since. The selected
+    /// task's recovery reported its mode, so its message goes; a background
+    /// task's row, kept from before the reconnect as a running task's is,
+    /// says nothing of its mode now, so its message stays unsent with its
+    /// file, saying the mode could not be confirmed, not that it changed.
     #[gpui::test]
     fn files_uploading_across_a_reconnect_wait_for_their_tasks_mode(cx: &mut TestAppContext) {
         use maple_agent::agent::AgentPermissionMode::{FullAccess, ReadOnly};
@@ -6915,7 +7053,125 @@ mod state_tests {
                 Some(1),
                 "kept, with its file"
             );
+            assert_eq!(
+                unsent_because(this, "for-b").as_deref(),
+                Some("Could not confirm the task's mode after reconnecting. No message was sent."),
+            );
         });
+    }
+
+    /// Why a message kept unsent was not sent, as its receipt holds it.
+    fn unsent_because(this: &ChatScreen, id: &str) -> Option<String> {
+        match this.unresolved_sends.get(id)?.outcome.as_ref()? {
+            crate::host::receipts::Outcome::Finished(Err(raw)) => Some(raw.clone()),
+            _ => None,
+        }
+    }
+
+    /// Files uploading across a reconnect go once the recovery reports
+    /// their task in the mode they were sent in, from a computer that
+    /// numbers its modes or one that does not, as Agent 0.0.27 and earlier;
+    /// a mode that changed meanwhile keeps the message unsent, saying so,
+    /// and so does a task the recovery does not report, saying the mode
+    /// could not be confirmed.
+    #[gpui::test]
+    fn files_across_a_reconnect_go_under_the_recovered_mode(cx: &mut TestAppContext) {
+        use maple_agent::agent::AgentPermissionMode::{FullAccess, ReadOnly};
+        let changed = "The task's mode changed while its files uploaded. No message was sent.";
+        let unconfirmed =
+            "Could not confirm the task's mode after reconnecting. No message was sent.";
+        for numbers in [false, true] {
+            for (recovered, unsent) in [
+                (Some(ReadOnly), None),
+                (Some(FullAccess), Some(changed)),
+                (None, Some(unconfirmed)),
+            ] {
+                let case = format!("numbered {numbers}, recovered in {recovered:?}");
+                let chat = screen(cx);
+                chat.update(cx, |this, cx| {
+                    this.booting = false;
+                    let number = |task: AgentSessionSummary, mode, revision| {
+                        if numbers {
+                            numbered(&task, mode, revision)
+                        } else {
+                            let mut task = task;
+                            task.permission_mode = mode;
+                            task
+                        }
+                    };
+                    let a = number(summary_at("s1", "A", "/work"), FullAccess, 1);
+                    let b = number(summary_at("b", "B", "/work"), ReadOnly, 1);
+                    this.sessions = vec![a.clone(), b.clone()];
+                    this.set_active_session(a.clone(), Vec::new(), HashMap::new(), cx);
+                    let for_b = prepare_upload(this, "for-b", "b", cx);
+                    this.apply_service_event(AgentServiceEvent::HostReconnecting, cx);
+                    let mut recovery = recovery_of(number(a.clone(), FullAccess, 2));
+                    recovery.bootstrap.sessions = std::iter::once(number(a.clone(), FullAccess, 2))
+                        .chain(recovered.map(|mode| number(b.clone(), mode, 2)))
+                        .collect();
+                    this.apply_recovery_snapshot(recovery, this.selection_generation, cx);
+                    this.host_recovery.unavailable = false;
+                    this.dispatch_prepared_uploads(cx);
+                    assert_eq!(for_b.handed_off(), unsent.is_none(), "{case}");
+                    assert_eq!(unsent_because(this, "for-b").as_deref(), unsent, "{case}");
+                });
+            }
+        }
+    }
+
+    /// A skill invoked before a reconnect and loaded after it goes only
+    /// once the computer has reported its task's mode since, if it numbers
+    /// them; otherwise its command comes back, saying the mode could not be
+    /// confirmed. From a computer without the numbers, the recovered row's
+    /// mode decides.
+    #[gpui::test]
+    fn a_skill_across_a_reconnect_waits_for_its_tasks_mode(cx: &mut TestAppContext) {
+        use maple_agent::agent::AgentPermissionMode::{FullAccess, ReadOnly};
+        let root = absolute_fixture_root("work");
+        for numbers in [true, false] {
+            let (chat, cx) = chat_window(cx, |this, _| {
+                this.project_root = Some(root.clone());
+            });
+            chat.update(cx, |this, cx| {
+                this.booting = false;
+                let mut a = summary_at("s1", "A", &root);
+                a.permission_mode = FullAccess;
+                let mut b = summary_at("b", "B", &root);
+                b.permission_mode = ReadOnly;
+                if numbers {
+                    a = numbered(&a, FullAccess, 1);
+                    b = numbered(&b, ReadOnly, 1);
+                }
+                this.sessions = vec![a.clone(), b.clone()];
+                this.set_active_session(a.clone(), Vec::new(), HashMap::new(), cx);
+                let invoked = this.sent_mode("b");
+                this.apply_service_event(AgentServiceEvent::HostReconnecting, cx);
+                // The recovery reports A; B's row is listed again only by
+                // the computer without the numbers.
+                let recovery = if numbers {
+                    recovery_of(numbered(&a, FullAccess, 2))
+                } else {
+                    let mut recovery = recovery_of(a.clone());
+                    recovery.bootstrap.sessions = vec![a.clone(), b.clone()];
+                    recovery
+                };
+                this.apply_recovery_snapshot(recovery, this.selection_generation, cx);
+                this.host_recovery.unavailable = false;
+                this.notice = None;
+                this.send_resolved_skill("b", "/review changes", "expanded".into(), invoked, cx);
+                let notice = this.notice.as_ref().map(UiText::resolve);
+                if numbers {
+                    assert!(this.sending_previews.is_empty(), "not sent");
+                    assert!(
+                        notice.as_deref().is_some_and(|notice| notice
+                            .starts_with("Skill not sent: could not confirm the task's mode")),
+                        "{notice:?}"
+                    );
+                } else {
+                    assert_eq!(this.sending_previews.len(), 1, "sent under its mode");
+                }
+            });
+        }
     }
 
     /// A summary from before a reconnect, of a task this window has heard
@@ -7022,7 +7278,7 @@ mod state_tests {
             let task = numbered(&summary_at("s1", "Task", &root), ReadOnly, 1);
             this.sessions = vec![task.clone()];
             this.set_active_session(task.clone(), Vec::new(), HashMap::new(), cx);
-            let invoked = this.skill_invocation("s1");
+            let invoked = this.sent_mode("s1");
             this.apply_service_event(numbered_update(&task, FullAccess, 2), cx);
             this.send_resolved_skill("s1", "/review changes", "expanded".into(), invoked, cx);
             assert!(this.sending_previews.is_empty(), "not sent");
@@ -7034,7 +7290,7 @@ mod state_tests {
                     .resolve()
                     .starts_with("Skill not sent: the task's mode changed")
             );
-            let invoked = this.skill_invocation("s1");
+            let invoked = this.sent_mode("s1");
             this.send_resolved_skill("s1", "/review changes", "expanded".into(), invoked, cx);
             assert_eq!(this.sending_previews.len(), 1, "sent under its mode");
         });
@@ -7477,7 +7733,7 @@ mod state_tests {
             let task = numbered(&summary_at("s1", "Task", &root), ReadOnly, 1);
             this.sessions = vec![task.clone()];
             this.set_active_session(task.clone(), Vec::new(), HashMap::new(), cx);
-            let invoked = this.skill_invocation("s1");
+            let invoked = this.sent_mode("s1");
             this.apply_service_event(numbered_update(&task, FullAccess, 2), cx);
             this.apply_service_event(numbered_update(&task, ReadOnly, 3), cx);
             this.send_resolved_skill("s1", "/review changes", "expanded".into(), invoked, cx);
@@ -7518,7 +7774,7 @@ mod state_tests {
                 this.set_active_session(task.clone(), Vec::new(), HashMap::new(), cx);
                 let drafts = vec![DraftAttachment::for_test(1, "report.zip", true)];
                 this.draft_attachments = drafts.clone();
-                let invoked = this.skill_invocation("s1");
+                let invoked = this.sent_mode("s1");
                 this.send_resolved_skill("s1", "/review changes", "expanded".into(), invoked, cx);
                 let id = this
                     .attachment_uploads
@@ -13241,6 +13497,7 @@ mod state_tests {
                                 epoch: this.host_recovery.epoch,
                                 revision: None,
                                 reported: false,
+                                since: motion::now(),
                             },
                         );
                     }
@@ -21103,7 +21360,7 @@ mod state_tests {
                         "s1",
                         "/review changes",
                         "expanded review instructions".into(),
-                        this.skill_invocation("s1"),
+                        this.sent_mode("s1"),
                         cx,
                     );
                     assert_eq!(this.composer_text(cx).as_deref(), Some(expected));

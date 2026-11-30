@@ -726,8 +726,7 @@ impl ChatScreen {
     /// The mode chip's accessible name and its tooltip. While a change is
     /// on its way, the name says which mode it is for, and the tooltip,
     /// also the chip's description, what holds meanwhile, or what a step
-    /// on its way ahead of it may bring; the spinner in place of its icon
-    /// shows it is on its way.
+    /// on its way ahead of it may bring.
     fn mode_chip_words(&self, chip: super::ModeChip, named: bool) -> (SharedString, SharedString) {
         let mode = chip.mode;
         let with_mode = |key: &'static str, mode: AgentPermissionMode| {
@@ -748,7 +747,7 @@ impl ChatScreen {
     }
 
     /// The mode chip's tooltip, its description but for one thing: a chip
-    /// that shows a change on its way without its name, only a spinner,
+    /// that shows a change on its way without its name, only its icon,
     /// names the mode picked there too.
     pub(super) fn mode_chip_tooltip(&self, chip: super::ModeChip, named: bool) -> SharedString {
         let (label, note) = self.mode_chip_words(chip, named);
@@ -817,19 +816,27 @@ impl ChatScreen {
         let named = fit != StripFit::Icons;
         let (label, description) = self.mode_chip_words(chip, named);
         let tooltip = self.mode_chip_tooltip(chip, named);
-        let mark = match chip.still_applies {
-            Some(_) => div().flex_none().size(px(14.)).child(spinner_with_id(
-                SharedString::new_static("spinner-composer-mode"),
-                px(14.),
-                ink,
-            )),
-            None => motion::icon_cycle(
+        // A change that lands at once never flashes the spinner. Its muted
+        // ink and words say it is on its way from the start, so the pick
+        // never reads as settled before it is.
+        let mark = if chip.still_applies.is_some() && self.mode_spinner_due() {
+            div()
+                .debug_selector(|| "composer-mode-spinner".to_string())
+                .flex_none()
+                .size(px(14.))
+                .child(spinner_with_id(
+                    SharedString::new_static("spinner-composer-mode"),
+                    px(14.),
+                    ink,
+                ))
+        } else {
+            motion::icon_cycle(
                 "composer-mode-icon",
                 index,
                 &MODES.map(mode_icon),
                 px(14.),
                 ink,
-            ),
+            )
         };
         strip_button("permission-mode-menu", open)
             .aria_label(label)

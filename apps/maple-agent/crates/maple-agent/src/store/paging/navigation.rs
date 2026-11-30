@@ -35,13 +35,14 @@ const TASK_COLUMNS: &str = "id,uuid,project_id,substr(title,1,4096),state,kind,p
     FROM json_each(settings) AS number \
     WHERE number.key='permissionModeRevision' ORDER BY number.id DESC LIMIT 1)";
 
+const PROJECT_COLUMNS: &str = "id,root,substr(display_name,1,4096),position,last_used_ms,\
+    coalesce(length(display_name)>4096,0),name_revision";
+
 /// The highest number a task's mode change can take. A task's gate keeps
 /// the number beside the mode in one word, and a task page reads it as one
 /// of SQLite's integers; this fits both. A saved number that is not a whole
 /// number from 0 to this reads as 0, for the task's row and its page alike.
 pub(crate) const MAX_PERMISSION_MODE_REVISION: u64 = u64::MAX >> 2;
-const PROJECT_COLUMNS: &str = "id,root,substr(display_name,1,4096),position,last_used_ms,\
-    coalesce(length(display_name)>4096,0),name_revision";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummary {
@@ -941,7 +942,7 @@ fn read_summary(row: &Row<'_>) -> rusqlite::Result<SummaryRow> {
     let message_count: i64 = row.get(9)?;
     let message_count = u64::try_from(message_count)
         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(9, message_count))?;
-    // An integer, or none for anything else saved there.
+    // A whole number up to the highest; anything else reads as 0.
     let mode_revision = match row.get_ref(15)? {
         rusqlite::types::ValueRef::Integer(number) => u64::try_from(number)
             .ok()

@@ -407,17 +407,38 @@ struct ProjectMcpSave {
     enabled: bool,
 }
 
-/// The task's mode as a skill was invoked, which it goes under
-/// (`ChatScreen::skill_invocation`).
+/// The task's mode as a skill was invoked or a message with files was
+/// sent, which it goes under (`ChatScreen::sent_mode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SkillInvocation {
+pub(super) struct SentMode {
     mode: Option<AgentPermissionMode>,
     /// The connection the mode was heard on (`HostRecovery::epoch`).
     epoch: u64,
     /// The number the computer had given the task's mode on `epoch`, if
-    /// any: any change heard since keeps the skill unsent, even one back
-    /// to the same mode.
+    /// it numbers them: for a skill, any change heard since keeps it
+    /// unsent, even one back to the same mode.
     revision: Option<u64>,
+}
+
+/// Why something sent under a task's mode waits unsent
+/// (`ChatScreen::mode_held`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModeHeld {
+    /// The task's mode changed since.
+    Changed,
+    /// After a reconnect, a computer that numbers its modes has not yet
+    /// reported the task's.
+    Unconfirmed,
+}
+
+/// A step that waited behind a mode change when the connection ended. It
+/// goes once the recovery's snapshot reports the task's mode
+/// (`ChatScreen::send_carried_picks`).
+#[derive(Clone, Copy, Debug)]
+struct CarriedPick {
+    mode: AgentPermissionMode,
+    /// When the chip began showing a change on its way (`ModeSave::since`).
+    since: std::time::Instant,
 }
 
 /// A task's permission-mode change on its way to the host. The host applies
@@ -440,6 +461,9 @@ struct ModeSave {
     /// host's order, the change's own among them, so until one does, every
     /// event heard is older than the change.
     reported: bool,
+    /// When the chip began showing a change on its way, kept across the
+    /// steps that follow, for its spinner's delay (`mode_spinner_due`).
+    since: std::time::Instant,
 }
 
 /// A mode change whose answer was lost, as `ModeSave` held it.
@@ -486,8 +510,7 @@ pub(super) struct ModeChip {
     pub(super) may_apply: Option<AgentPermissionMode>,
 }
 
-/// For a host that does not number its mode changes: which of two modes
-/// lets a task do more without asking.
+/// Which of two modes lets a task do more without asking.
 fn more_permissive(one: AgentPermissionMode, other: AgentPermissionMode) -> AgentPermissionMode {
     let rank = |mode| match mode {
         AgentPermissionMode::ReadOnly => 0,
@@ -509,6 +532,17 @@ fn mode_save_uncertain(failure: &UiFailure) -> bool {
         UiFailure::Backend(_) | UiFailure::Cancelled(_) => true,
         UiFailure::Local(..) => false,
         UiFailure::Context { inner, .. } => mode_save_uncertain(inner),
+    }
+}
+
+/// The notice of a skill kept unsent for its task's mode, with its command
+/// back in the composer (`restored`) or kept to recall.
+pub(super) fn skill_held_notice(held: ModeHeld, restored: bool) -> &'static str {
+    match (held, restored) {
+        (ModeHeld::Changed, true) => "chat-skill-mode-changed-restored",
+        (ModeHeld::Changed, false) => "chat-skill-mode-changed-retained",
+        (ModeHeld::Unconfirmed, true) => "chat-skill-mode-unconfirmed-restored",
+        (ModeHeld::Unconfirmed, false) => "chat-skill-mode-unconfirmed-retained",
     }
 }
 
@@ -719,6 +753,13 @@ pub struct ChatScreen {
     project_mcp_save_pending: bool,
     /// Permission-mode changes on their way, one per task.
     mode_saves: HashMap<String, ModeSave>,
+    /// Steps that waited behind a change when the connection ended, which
+    /// go once the recovery reports their task's mode.
+    carried_picks: HashMap<String, CarriedPick>,
+    /// Tasks whose mode the computer has reported on this connection, in
+    /// the recovery's snapshot or an event since: for a computer without
+    /// mode numbers, what says a task's row is its mode now (`mode_held`).
+    modes_heard: HashSet<String>,
     /// Tasks whose last mode change went unanswered and may have been made
     /// (`mode_save_uncertain`). Nothing starts on one until a report of
     /// its mode settles it (`admit_session`, `land_task_mode`).
@@ -1285,8 +1326,8 @@ struct HostRecovery {
 
 /// How often a stale snapshot is fetched again before it is applied.
 const LOAD_RETRIES: u8 = 2;
-/// How long a task may take to open before the header shows a spinner;
-/// a faster open never flashes one.
+/// How long quick work, such as opening a task or saving a mode change,
+/// may take before it shows a spinner; faster work never flashes one.
 const LOADING_SPINNER_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Finished run ids remembered for a late send acknowledgement.
@@ -1925,6 +1966,8 @@ impl ChatScreen {
             project_mcp_saves: std::collections::VecDeque::new(),
             project_mcp_save_pending: false,
             mode_saves: HashMap::new(),
+            carried_picks: HashMap::new(),
+            modes_heard: HashSet::new(),
             mode_unconfirmed: HashMap::new(),
             mode_reads: 0,
             reconnect_generations: None,
@@ -4882,20 +4925,23 @@ impl ChatScreen {
         let previous = self.permission_mode;
         self.permission_mode = mode;
         cx.notify();
+        let carried = self.carried_picks.contains_key(&session_id);
         match self.mode_saves.get_mut(&session_id) {
             // A change is on its way: the latest step goes when it lands.
             Some(save) if save.epoch == self.host_recovery.epoch => {
                 save.next = (mode != save.sent).then_some(mode);
             }
+            None if !carried => self.send_permission_mode(session_id.clone(), previous, mode, cx),
             // One sent before a reconnect only ends with its answer, which
             // says nothing of the mode the computer has reported since:
-            // this pick goes now, against that mode.
-            Some(_) => {
+            // this pick goes now, against that mode, and replaces a step
+            // carried across the reconnect.
+            _ => {
                 let before = self.host_permission_mode(&session_id).unwrap_or(previous);
-                self.send_permission_mode(session_id, before, mode, cx);
+                self.send_permission_mode(session_id.clone(), before, mode, cx);
             }
-            None => self.send_permission_mode(session_id, previous, mode, cx),
         }
+        self.carried_picks.remove(&session_id);
     }
 
     fn send_permission_mode(
@@ -4907,6 +4953,14 @@ impl ChatScreen {
     ) {
         let epoch = self.host_recovery.epoch;
         let revision = self.host_modes.get(&session_id).map(|known| known.revision);
+        // The chip has shown a change on its way since the one this
+        // replaces, if any.
+        let since = self
+            .mode_saves
+            .get(&session_id)
+            .map(|save| save.since)
+            .or_else(|| self.carried_picks.get(&session_id).map(|pick| pick.since))
+            .unwrap_or_else(motion::now);
         self.mode_saves.insert(
             session_id.clone(),
             ModeSave {
@@ -4916,8 +4970,10 @@ impl ChatScreen {
                 epoch,
                 revision,
                 reported: false,
+                since,
             },
         );
+        self.schedule_mode_spinner(since, cx);
         let backend = self.backend.clone();
         let user_id = self.user_id.clone();
         let target = session_id.clone();
@@ -4967,10 +5023,11 @@ impl ChatScreen {
         let before = save.as_ref().map_or(before, |save| save.before);
         let reported = save.as_ref().is_some_and(|save| save.reported);
         let sent = save.as_ref().map(|save| (save.sent, save.revision));
+        let since = save.as_ref().map(|save| save.since);
         if let Ok(answer) = &result {
             // The host's own answer: the task's mode is known again.
             self.mode_unconfirmed.remove(session_id);
-            self.follow_mode_pick(session_id, answer.permission_mode);
+            self.follow_mode_pick(session_id, answer);
         }
         if let (Ok(task), Some(next)) = (&result, save.and_then(|save| save.next)) {
             // The task now has this step's mode; a refused next one goes back to it.
@@ -4979,6 +5036,7 @@ impl ChatScreen {
             // number: made, the next has a higher one.
             if let Some(step) = self.mode_saves.get_mut(session_id) {
                 step.revision = step.revision.max(task.permission_mode_revision);
+                step.since = since.unwrap_or(step.since);
             }
         }
         let row = self
@@ -5131,15 +5189,9 @@ impl ChatScreen {
     }
 
     /// The host's word on the mode of a task whose change went unanswered,
-    /// read on connection `epoch`. It comes in as any report does
-    /// (`admit_session`), and the task's row and chip take it. One the host
-    /// numbered no later than the task's mode as the change went out on
-    /// this connection leaves the task waiting, as the change may still be
-    /// made; any other settles it, and the task's sends wait no longer. A
-    /// read that failed, or was asked before a reconnect, leaves them
-    /// waiting; a reconnect reads again, and so does picking a mode, whose
-    /// answer settles it too. A task the host no longer has has nothing
-    /// left to wait for.
+    /// read on connection `epoch`, admitted as any report is. A report
+    /// numbered after the change settles it; an older one, a failed read or
+    /// one from before a reconnect keeps the task waiting for another.
     fn land_task_mode(
         &mut self,
         session_id: &str,
@@ -5256,23 +5308,16 @@ impl ChatScreen {
             row.permission_mode = mode;
             self.upsert_session(row, cx);
         } else if self.selected_session.as_deref() == Some(session_id) {
-            self.permission_mode = self
-                .mode_saves
-                .get(session_id)
-                .map_or(mode, |save| save.next.unwrap_or(save.sent));
+            self.permission_mode = self.picked_mode(session_id).unwrap_or(mode);
         }
         cx.notify();
     }
 
-    /// An answer to a change sent before a reconnect. The computer's word
-    /// since is what it has reported on the new connection, and the
-    /// answer's number may be from before it, such as from a computer
-    /// restored from a backup since: it only ends the change, if no pick
-    /// since replaced it, and sends nothing. Steps that waited behind it
-    /// went when the connection ended (`begin_host_epoch`), and a pick
-    /// since went on its own. An answer lost on its way back leaves the
-    /// change unconfirmed (`confirm_permission_mode`) until the task's mode,
-    /// read on the new connection, settles it.
+    /// An answer to a change sent before a reconnect. Its number may be
+    /// older than what the computer reported since, so it only ends the
+    /// change, if no pick since replaced it, and sends nothing: a step
+    /// carried behind it waits for the recovery (`send_carried_picks`),
+    /// unless a refusal drops it.
     fn land_stale_permission_mode(
         &mut self,
         session_id: &str,
@@ -5305,6 +5350,11 @@ impl ChatScreen {
                     .cloned();
                 self.confirm_permission_mode(session_id, change, row, failure, cx);
             } else {
+                // A step behind a refused change is dropped with it, as on
+                // one connection.
+                if self.carried_picks.remove(session_id).is_some() {
+                    self.settle_mode_chip(session_id);
+                }
                 self.notice = Some(UiText::context(
                     "chat-mode-failed",
                     "message",
@@ -5322,6 +5372,7 @@ impl ChatScreen {
     /// the change on its way, the events may include the change's own. Only
     /// an answer without a mode number reads this.
     fn note_reported_session(&mut self, session: &AgentSessionSummary) {
+        self.modes_heard.insert(session.id.clone());
         if let Some(save) = self.mode_saves.get_mut(&session.id)
             && save.sent == session.permission_mode
         {
@@ -5329,25 +5380,10 @@ impl ChatScreen {
         }
     }
 
-    /// Every task summary this window hears comes through here before it
-    /// reaches a row or the chip: events, answers, replies, task pages and
-    /// snapshots alike. `epoch` is the connection its request went out on,
-    /// or a push came in on (`HostRecovery::epoch`).
-    ///
-    /// Mode numbers belong to one connection. A summary from an earlier
-    /// one may be older than what the computer has said since, as from a
-    /// computer restored from a backup, so it brings no number and keeps
-    /// the task's mode as this window knows it; for a task it knows no mode
-    /// of, the one that allows most, so no chip shows less than the
-    /// computer may allow until it reports the task. Of the rest, the highest
-    /// number holds the task's mode: an older one, such as an event a
-    /// change's answer overtook, takes that mode instead of its own, so it
-    /// never puts the chip back on a mode the computer no longer has; and
-    /// the selected task's chip follows the newest at once. A summary with
-    /// no number, from a host without them, leaves the order alone, and its
-    /// events alone move the chip (`upsert_session`). For a task whose
-    /// change went unanswered, the numbers also say when the task's mode is
-    /// known again (`hold_unconfirmed_mode`).
+    /// Every task summary passes here before it reaches a row or the chip,
+    /// heard on connection `epoch`, so the highest mode number holds and an
+    /// older summary never moves the chip back. Numbers belong to one
+    /// connection: one from an earlier connection brings no mode of its own.
     fn admit_session(
         &mut self,
         session: &mut AgentSessionSummary,
@@ -5505,26 +5541,35 @@ impl ChatScreen {
                 }
             }
             Ok(None) => self.remove_session(session_id, cx),
-            Err(failure) => log::debug!("Cannot read the task again: {failure:?}"),
+            Err(failure) => log::warn!("Cannot read the task again: {failure:?}"),
         }
         cx.notify();
     }
 
     /// A new connection to the computer begins. The mode numbers heard on
-    /// the last one go, from rows here and in the sidebar too, which keep
-    /// their modes: none of them can say whether it is older than what the
-    /// computer says next. Steps waiting behind a change sent before go
-    /// now, since they were picked against a mode the computer may have
-    /// replaced; the change itself ends with its answer.
+    /// the last one are forgotten, from rows here and in the sidebar too,
+    /// which keep their modes: none of them can say whether it is older
+    /// than what the computer says next. A step waiting behind a change
+    /// sent before is kept until the recovery reports its task's mode
+    /// (`send_carried_picks`); the change itself ends with its answer.
     fn begin_host_epoch(&mut self, cx: &mut Context<Self>) {
         self.host_recovery.epoch += 1;
         let epoch = self.host_recovery.epoch;
         self.host_modes.clear();
+        self.modes_heard.clear();
         for session in &mut self.sessions {
             session.permission_mode_revision = None;
         }
-        for save in self.mode_saves.values_mut() {
-            save.next = None;
+        for (session_id, save) in &mut self.mode_saves {
+            if let Some(mode) = save.next.take() {
+                self.carried_picks.insert(
+                    session_id.clone(),
+                    CarriedPick {
+                        mode,
+                        since: save.since,
+                    },
+                );
+            }
         }
         if let Some(selected) = self.selected_session.clone() {
             self.settle_mode_chip(&selected);
@@ -5572,21 +5617,48 @@ impl ChatScreen {
             })
     }
 
-    /// The mode a task's computer has reported to something sent on
-    /// connection `epoch`, such as a message waiting for its files: on that
-    /// connection, the newest heard (`host_permission_mode`); after a
-    /// reconnect, only one the computer has numbered since, since nothing
-    /// heard before can say what the task has now (`admit_session`).
-    pub(super) fn mode_reported_since(
+    /// Whether something sent under `sent`, the task's mode then, waits
+    /// unsent rather than go under the task's mode now; with `any_change`,
+    /// as for a skill, so does any change numbered since, even one back.
+    /// After a reconnect, the computer must have reported the task's mode
+    /// since: numbered, if it numbers them, else in the recovery's snapshot
+    /// or an event since, which leave it in the task's row.
+    pub(super) fn mode_held(
         &self,
         session_id: &str,
-        epoch: u64,
-    ) -> Option<AgentPermissionMode> {
-        if epoch == self.host_recovery.epoch {
+        sent: SentMode,
+        any_change: bool,
+    ) -> Option<ModeHeld> {
+        let known = self.host_modes.get(session_id);
+        let now = if sent.epoch == self.host_recovery.epoch {
+            if any_change && known.map(|known| known.revision) != sent.revision {
+                return Some(ModeHeld::Changed);
+            }
             self.host_permission_mode(session_id)
+        } else if let Some(known) = known {
+            Some(known.mode)
+        } else if sent.revision.is_some()
+            || !self.host_modes.is_empty()
+            || !self.modes_heard.contains(session_id)
+        {
+            return Some(ModeHeld::Unconfirmed);
         } else {
-            self.host_modes.get(session_id).map(|known| known.mode)
-        }
+            self.host_permission_mode(session_id)
+        };
+        (now != sent.mode).then_some(ModeHeld::Changed)
+    }
+
+    /// The mode last picked for a task that has yet to land: a step
+    /// waiting to go, else the change on its way.
+    fn picked_mode(&self, session_id: &str) -> Option<AgentPermissionMode> {
+        self.carried_picks
+            .get(session_id)
+            .map(|pick| pick.mode)
+            .or_else(|| {
+                self.mode_saves
+                    .get(session_id)
+                    .map(|save| save.next.unwrap_or(save.sent))
+            })
     }
 
     /// Show on the selected task's chip what it has now: a change still on
@@ -5595,43 +5667,43 @@ impl ChatScreen {
         if self.selected_session.as_deref() != Some(session_id) {
             return;
         }
-        if let Some(save) = self.mode_saves.get(session_id) {
-            self.permission_mode = save.next.unwrap_or(save.sent);
-        } else if let Some(mode) = self.host_permission_mode(session_id) {
+        if let Some(mode) = self
+            .picked_mode(session_id)
+            .or_else(|| self.host_permission_mode(session_id))
+        {
             self.permission_mode = mode;
         }
     }
 
-    /// The selected task's mode chip. While a change is on its way, sent or
-    /// waiting behind another, it shows the mode picked as pending, with the
-    /// mode the task still has: its computer judges the task's calls by
-    /// that one, a running turn's included, until the change lands. A step
-    /// sent ahead of the pick that allows more may apply before it does,
-    /// and the chip says so, even when the task still has the mode picked,
-    /// as when a pick is undone before the computer answers. Once the
-    /// computer reports the mode picked with no other step on its way, it
-    /// is the one in force, so the chip settles, though sends still wait
-    /// for the change's answer.
+    /// The selected task's mode chip: while a change is on its way, the
+    /// mode picked as pending and the mode that still applies, or a step
+    /// ahead of it that allows more and may apply first.
     pub(super) fn mode_chip(&self) -> ModeChip {
         let settled = ModeChip {
             mode: self.permission_mode,
             still_applies: None,
             may_apply: None,
         };
-        let Some((session_id, save)) = self
-            .selected_session
-            .as_deref()
-            .and_then(|session_id| Some((session_id, self.mode_saves.get(session_id)?)))
-        else {
+        let Some(session_id) = self.selected_session.as_deref() else {
             return settled;
         };
-        let still = self.host_permission_mode(session_id).unwrap_or(save.before);
-        if save.next.is_none() && still == self.permission_mode {
+        let save = self.mode_saves.get(session_id);
+        let carried = self.carried_picks.contains_key(session_id);
+        if save.is_none() && !carried {
+            return settled;
+        }
+        // A step waiting behind a change, or across a reconnect.
+        let waiting = carried || save.is_some_and(|save| save.next.is_some());
+        let still = self
+            .host_permission_mode(session_id)
+            .or(save.map(|save| save.before))
+            .unwrap_or(AgentPermissionMode::FullAccess);
+        if !waiting && still == self.permission_mode {
             return settled;
         }
         let may_apply = save
-            .next
-            .map(|_| save.sent)
+            .filter(|_| waiting)
+            .map(|save| save.sent)
             .filter(|sent| more_permissive(still, *sent) != still);
         ModeChip {
             still_applies: Some(still),
@@ -5640,10 +5712,75 @@ impl ChatScreen {
         }
     }
 
+    /// Whether the selected task's chip shows its spinner: only once a
+    /// change has been on its way for `LOADING_SPINNER_DELAY`, so one that
+    /// lands at once never flashes it. Its ink and words say so at once.
+    pub(super) fn mode_spinner_due(&self) -> bool {
+        let Some(session_id) = self.selected_session.as_deref() else {
+            return false;
+        };
+        self.carried_picks
+            .get(session_id)
+            .map(|pick| pick.since)
+            .or_else(|| self.mode_saves.get(session_id).map(|save| save.since))
+            .is_some_and(|since| {
+                motion::now().saturating_duration_since(since) >= LOADING_SPINNER_DELAY
+            })
+    }
+
+    /// Repaint once a change that began at `since` is due its spinner.
+    fn schedule_mode_spinner(&self, since: std::time::Instant, cx: &mut Context<Self>) {
+        let wait =
+            LOADING_SPINNER_DELAY.saturating_sub(motion::now().saturating_duration_since(since));
+        if wait.is_zero() {
+            return;
+        }
+        cx.spawn(async move |entity, cx| {
+            cx.background_executor().timer(wait).await;
+            entity
+                .update(cx, |this, cx| {
+                    if this.selected_mode_change_pending() {
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Send each step that waited behind a change when the connection
+    /// ended, now that the recovery's snapshot says which mode its task
+    /// has. One the task already has goes only while the change before it
+    /// may still land after it; one for a task the snapshot does not
+    /// report is dropped, and the notice says so.
+    fn send_carried_picks(&mut self, cx: &mut Context<Self>) {
+        let carried: Vec<String> = self.carried_picks.keys().cloned().collect();
+        for session_id in carried {
+            let pick = self.carried_picks[&session_id].mode;
+            match self.host_permission_mode(&session_id) {
+                Some(mode) if mode != pick || self.mode_saves.contains_key(&session_id) => {
+                    self.send_permission_mode(session_id.clone(), mode, pick, cx);
+                }
+                Some(_) => {}
+                None => {
+                    self.notice = Some(UiText::key("chat-mode-pick-dropped"));
+                    // No mode heard: the chip shows the one that allows most.
+                    if self.is_selected(&session_id) && !self.mode_saves.contains_key(&session_id) {
+                        self.permission_mode = AgentPermissionMode::FullAccess;
+                    }
+                }
+            }
+            self.carried_picks.remove(&session_id);
+            self.settle_mode_chip(&session_id);
+        }
+    }
+
     /// Nothing starts on a task while a mode change for it is on its way:
     /// the host still enforces the mode it replaces.
     fn mode_change_pending(&self, session_id: &str) -> bool {
-        self.mode_saves.contains_key(session_id) || self.mode_unconfirmed.contains_key(session_id)
+        self.mode_saves.contains_key(session_id)
+            || self.carried_picks.contains_key(session_id)
+            || self.mode_unconfirmed.contains_key(session_id)
     }
 
     /// The selected task has a mode change on its way.
@@ -5656,11 +5793,8 @@ impl ChatScreen {
     /// The mode the chip shows for a task: its latest step still on the
     /// way, else the mode its computer last reported.
     fn shown_permission_mode(&self, session: &AgentSessionSummary) -> AgentPermissionMode {
-        self.mode_saves
-            .get(&session.id)
-            .map_or(session.permission_mode, |save| {
-                save.next.unwrap_or(save.sent)
-            })
+        self.picked_mode(&session.id)
+            .unwrap_or(session.permission_mode)
     }
 
     /// A refused change, such as one an older paired computer cannot make,
@@ -6783,7 +6917,7 @@ impl ChatScreen {
                 let arguments = args.to_string();
                 let invocation = text.to_string();
                 // The mode the skill is invoked in, which it goes under.
-                let invoked = self.skill_invocation(&session_id);
+                let invoked = self.sent_mode(&session_id);
                 self.notice = Some(UiText::key("chat-skill-loading"));
                 cx.notify();
                 self.call_semantic(
@@ -6817,24 +6951,14 @@ impl ChatScreen {
         }
     }
 
-    /// The task's mode as a skill is invoked on it now, which it goes under.
-    pub(super) fn skill_invocation(&self, session_id: &str) -> SkillInvocation {
-        SkillInvocation {
+    /// The task's mode now, which a skill invoked or a message with files
+    /// sent on it goes under (`mode_held`).
+    pub(super) fn sent_mode(&self, session_id: &str) -> SentMode {
+        SentMode {
             mode: self.host_permission_mode(session_id),
             epoch: self.host_recovery.epoch,
             revision: self.host_modes.get(session_id).map(|known| known.revision),
         }
-    }
-
-    /// A change of the task's mode was heard since the skill was invoked
-    /// (`invoked`). On that connection, any numbered one counts, even one
-    /// back to the same mode; a host without the numbers can only be
-    /// compared by mode. After a reconnect, only a mode the computer has
-    /// numbered since and the same lets it go (`mode_reported_since`).
-    fn skill_mode_changed(&self, session_id: &str, invoked: SkillInvocation) -> bool {
-        self.mode_reported_since(session_id, invoked.epoch) != invoked.mode
-            || (invoked.epoch == self.host_recovery.epoch
-                && self.host_modes.get(session_id).map(|known| known.revision) != invoked.revision)
     }
 
     /// Skill expansion can finish after another message starts admission. Its
@@ -6849,22 +6973,21 @@ impl ChatScreen {
         session_id: &str,
         invocation: &str,
         prompt: String,
-        invoked: SkillInvocation,
+        invoked: SentMode,
         cx: &mut Context<Self>,
     ) {
-        let mode_changed = self.skill_mode_changed(session_id, invoked);
-        if !mode_changed
+        let held = self.mode_held(session_id, invoked, true);
+        if held.is_none()
             && self.send_to_session_as(session_id, prompt, false, None, Some(invocation), cx)
         {
             return;
         }
         self.remember_prompt(invocation);
         let restored = self.is_selected(session_id) && self.fill_empty_composer(invocation, cx);
-        self.notice = Some(UiText::key(match (mode_changed, restored) {
-            (true, true) => "chat-skill-mode-changed-restored",
-            (true, false) => "chat-skill-mode-changed-retained",
-            (false, true) => "chat-skill-send-restored",
-            (false, false) => "chat-skill-send-retained",
+        self.notice = Some(UiText::key(match held {
+            Some(held) => skill_held_notice(held, restored),
+            None if restored => "chat-skill-send-restored",
+            None => "chat-skill-send-retained",
         }));
         cx.notify();
     }
@@ -7015,10 +7138,7 @@ impl ChatScreen {
         let mode = self.host_permission_mode(&session_id);
         let (upload_fence, progress) = self.begin_uploads(&send_id, &session_id, &drafts, mode, cx);
         if let (Some(command), Some(upload)) = (skill, self.attachment_uploads.get_mut(&send_id)) {
-            upload.skill = Some(uploads::SkillUpload {
-                command: command.to_string(),
-                revision: self.host_modes.get(&session_id).map(|known| known.revision),
-            });
+            upload.skill = Some(command.to_string());
         }
         if drafts.is_empty() {
             self.admit_prepared_send(
@@ -8440,8 +8560,6 @@ impl ChatScreen {
         // with lower revision numbers must supersede the old partial rows.
         self.pages.reset_live_recovery();
         self.snapshot_revision = 0;
-        // Mode numbers started over with this connection
-        // (`begin_host_epoch`), so this snapshot orders from here.
         for item in &mut self.timeline {
             item.revision = 0;
         }
@@ -8458,6 +8576,16 @@ impl ChatScreen {
         self.forget_context_reads();
         self.pending_questions.clear();
         self.question_selected.clear();
+        // Mode numbers started over with this connection
+        // (`begin_host_epoch`), so this snapshot orders from here.
+        self.modes_heard.extend(
+            snapshot
+                .bootstrap
+                .sessions
+                .iter()
+                .chain(snapshot.selected.iter().map(|detail| &detail.session))
+                .map(|session| session.id.clone()),
+        );
         self.adopt_sessions(snapshot.bootstrap.sessions, self.host_recovery.epoch, cx);
         self.apply_recent_roots(snapshot.bootstrap.recent_roots, cx);
         if self.navigation_only {
@@ -8484,6 +8612,7 @@ impl ChatScreen {
         // A read of a task's mode that was on its way may be lost with
         // the connection.
         self.read_unconfirmed_modes(cx);
+        self.send_carried_picks(cx);
     }
 
     /// Apply one event; returns false when nothing visible changed.

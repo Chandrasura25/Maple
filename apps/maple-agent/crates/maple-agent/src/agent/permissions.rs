@@ -251,13 +251,9 @@ pub(super) struct RestrictedAhead {
 /// one.
 const MODE_BITS: u64 = 0b11;
 
-/// The mode bits of a Read only change from Auto that a gate took before
-/// its save ([`TaskPermissions::restrict_ahead`]). Read only asks about
-/// every call of the task's own that Auto asks about, but clears an
-/// external agent's request that Auto puts to the user, so until the save
-/// commits the task's calls are judged as Read only judges them and an
-/// agent's requests as Auto does: a save that fails never let through what
-/// either mode asks about. The save's own mode replaces it.
+/// A Read only change from Auto taken before its save
+/// ([`TaskPermissions::restrict_ahead`]). Until it saves, calls meet Read
+/// only and an agent's requests Auto, as Read only clears some Auto asks about.
 const READ_ONLY_FROM_AUTO: u64 = 0b11;
 
 fn pack(mode: AgentPermissionMode, revision: u64) -> u64 {
