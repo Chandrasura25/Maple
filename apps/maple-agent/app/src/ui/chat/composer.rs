@@ -504,7 +504,7 @@ impl ChatScreen {
             // While dictation listens, its row takes the place of `+`
             // and the model.
             ComposerControl::Add | ComposerControl::Model => !listening,
-            // Only while it is drawn: during a run the round button is Stop.
+            // Only while it is drawn: the round button or the mic beside it.
             ComposerControl::Dictate => self.audio_caps.transcription && self.dictation_drawn,
             ComposerControl::Integrations => {
                 conversation || (!listening && self.integrations_token_shown())
@@ -1087,9 +1087,10 @@ impl ChatScreen {
         }
     }
 
-    /// The mic beside Send while a draft waits: it slides in from under
-    /// Send, whose job it held while the box was empty, and folds away the
-    /// same way. Its slot eases open, so nothing jumps.
+    /// The mic beside Send while a draft waits, and beside Stop during a
+    /// run: it slides in from under the round button, whose job it held
+    /// while the box was empty, and folds away the same way. Its slot eases
+    /// open, so nothing jumps.
     fn render_mic_aside(
         &mut self,
         shown: bool,
@@ -2072,7 +2073,10 @@ impl ChatScreen {
             }
             self.reveal_composer_controls(controls)
         };
-        let aside_shown = drafting && !listening && !self.recording_starting;
+        // Beside Send or Queue while a draft waits, and beside Stop during a
+        // run, so a follow-up can be dictated without typing first.
+        let aside_shown =
+            (drafting || primary == PrimaryAction::Stop) && !listening && !self.recording_starting;
         self.dictation_drawn = self.audio_caps.transcription
             && (aside_shown
                 || matches!(primary, PrimaryAction::Dictate | PrimaryAction::Recording));

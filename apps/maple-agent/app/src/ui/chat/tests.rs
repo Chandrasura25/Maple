@@ -9774,8 +9774,8 @@ mod state_tests {
     }
 
     /// The round button does one job at a time: dictate an empty draft,
-    /// send a written one (with the mic beside it), stop a run, and queue
-    /// a draft written during one.
+    /// send a written one, stop a run, and queue a draft written during
+    /// one, with the mic beside it whenever it is not the mic itself.
     #[gpui::test]
     fn the_round_button_follows_the_draft_and_the_run(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -9816,6 +9816,13 @@ mod state_tests {
             cx.notify();
         });
         assert_eq!(looks(cx), ["stop-run"], "a run stops");
+        let aside = cx
+            .debug_bounds("record-voice-aside")
+            .expect("the mic aside");
+        assert!(
+            aside.size.width > px(20.),
+            "the mic waits beside Stop, for a follow-up: {aside:?}"
+        );
         write(&chat, cx, "next");
         assert_eq!(looks(cx), ["send-message"], "a draft during a run queues");
         let queue = cx.debug_bounds("send-message").unwrap();
