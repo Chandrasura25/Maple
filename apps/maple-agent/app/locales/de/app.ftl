@@ -2040,6 +2040,7 @@ runtime-error-host-updated = Maple wurde aktualisiert. Beende Maple und öffne e
 runtime-error-local-desktop = Befehle zum Datenspeicher-Lebenszyklus benötigen den lokalen Desktop
 runtime-error-remote-permissions-unsupported = Aktualisiere zuerst Maple auf dem entfernten Computer.
 runtime-error-remote-permissions-unconfirmed = Der entfernte Computer konnte nicht geprüft werden. Versuche es erneut oder aktualisiere Maple dort.
+runtime-error-permission-mode-changes-exhausted = Der Modus dieser Aufgabe wurde zu oft geändert, um ihn noch einmal zu ändern.
 runtime-error-remote-tools-unsupported = Aktualisiere Maple auf dem entfernten Computer, um seine Werkzeuge von hier aus auszuwählen.
 runtime-error-remote-tools-unconfirmed = Die Werkzeuge des entfernten Computers konnten nicht geprüft werden. Versuche es erneut oder aktualisiere Maple dort.
 runtime-error-remote-task-files-unsupported = Aktualisiere Maple auf dem entfernten Computer, um Dateien von dort herunterzuladen.

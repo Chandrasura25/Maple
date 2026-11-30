@@ -918,6 +918,7 @@ runtime-error-passwords-setup-ack a8a7b459fe8dd988
 runtime-error-passwords-setup-worker a02eadd48eeb4e3f
 runtime-error-passwords-unlock-validation 44d643a6b2ea21cd
 runtime-error-passwords-unlock-worker a4d296fdc9ddd153
+runtime-error-permission-mode-changes-exhausted e4b71fb905c8ef97
 runtime-error-refusal-filesystem 8f9828fadc8c5713
 runtime-error-refusal-newer 18669eb7c17960d2
 runtime-error-refusal-operation c337202a89bb3757

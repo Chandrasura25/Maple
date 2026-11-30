@@ -25,8 +25,9 @@ pub(crate) const PERMISSION_MODE: &str = "permissionMode";
 /// How many times the task's mode has been changed; see
 /// [`TaskRow::change_permission_mode`].
 pub(crate) const PERMISSION_MODE_REVISION: &str = "permissionModeRevision";
-/// Why a task's mode cannot change: its changes' numbers are used up.
-pub(crate) const PERMISSION_MODE_CHANGES_EXHAUSTED: &str =
+/// Why a task's mode cannot change: its changes' numbers are used up. The
+/// desktop names it by its code (`permission-mode-changes-exhausted`).
+pub const PERMISSION_MODE_CHANGES_EXHAUSTED: &str =
     "This task's mode has changed too many times to change again";
 
 /// The mode saved in a task's settings. Anything but text is as unknown as

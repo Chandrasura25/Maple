@@ -457,7 +457,7 @@ impl ChatScreen {
         match result {
             Ok(mut session) => {
                 let root = session.project_root.clone();
-                if !self.admit_task_result(&mut session, epoch, cx) {
+                if !self.admit_task_result(&mut session, epoch, false, cx) {
                     cx.notify();
                     return;
                 }
@@ -488,17 +488,31 @@ impl ChatScreen {
         let user_id = self.user_id.clone();
         let session_id = session_id.to_string();
         let deleted_id = session_id.clone();
+        let epoch = self.host_recovery.epoch;
         self.call(
             async move { backend.delete_session(&user_id, &session_id).await },
             cx,
             move |this, result, cx| {
                 match result {
-                    Ok(()) => this.remove_session(&deleted_id, cx),
+                    Ok(()) => this.task_deleted(&deleted_id, epoch, cx),
                     Err(error) => this.notice = Some(error.into()),
                 }
                 cx.notify();
             },
         );
+    }
+
+    /// The computer deleted a task at a request sent on connection
+    /// `epoch`. From an earlier connection, the snapshot since may list
+    /// the task, as a computer restored from a backup does, or may have
+    /// been read before the delete: the computer is asked for the task
+    /// rather than the row going, or the screen leaving it, on an old word.
+    pub(super) fn task_deleted(&mut self, session_id: &str, epoch: u64, cx: &mut Context<Self>) {
+        if epoch == self.host_recovery.epoch {
+            self.remove_session(session_id, cx);
+        } else {
+            self.reconcile_task(session_id, cx);
+        }
     }
 
     /// Forget a task the backend no longer has. A deleted selection

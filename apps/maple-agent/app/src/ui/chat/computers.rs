@@ -204,7 +204,8 @@ impl ChatScreen {
     ) {
         if let Some(mut session) = session {
             let root = session.project_root.clone();
-            if !self.admit_task_result(&mut session, epoch, cx) {
+            let renamed = matches!(action, TaskAction::Rename(_));
+            if !self.admit_task_result(&mut session, epoch, renamed, cx) {
                 return;
             }
             self.upsert_session(session, cx);
@@ -224,7 +225,7 @@ impl ChatScreen {
                 }
             }
         } else if matches!(action, TaskAction::Delete) {
-            self.remove_session(session_id, cx);
+            self.task_deleted(session_id, epoch, cx);
         }
         cx.notify();
     }

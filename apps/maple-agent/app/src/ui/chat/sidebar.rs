@@ -182,10 +182,10 @@ pub(super) enum SidebarEvent {
         session: AgentSessionSummary,
         epoch: u64,
     },
-    /// A task page's row of the selected task, read on connection `epoch`,
-    /// for its mode (`Sidebar::report_selected_mode`).
-    ModeReported {
-        session: AgentSessionSummary,
+    /// A task page's rows the computer numbered, read on connection
+    /// `epoch`, for their tasks' modes (`Sidebar::report_modes`).
+    ModesReported {
+        sessions: Vec<AgentSessionSummary>,
         epoch: u64,
     },
     /// Move a task between active, settled, and archived. The runtime
@@ -1138,6 +1138,20 @@ impl Sidebar {
         }
     }
 
+    /// The screen took a task's newer mode from a report of it alone
+    /// (`ChatScreen::take_reported_mode`): the task's rows here take that
+    /// mode and number, and nothing else of the report.
+    pub(super) fn take_reported_mode(&mut self, session: &AgentSessionSummary) {
+        for row in self
+            .sessions
+            .iter_mut()
+            .chain(self.pages.live_mut())
+            .filter(|row| row.id == session.id)
+        {
+            keep_newer_mode(row, session);
+        }
+    }
+
     /// Rows a request started on connection `epoch` brought: from an
     /// earlier connection, they keep their modes but not their numbers.
     pub(super) fn admit_rows(&self, epoch: u64, rows: &mut [maple_agent::store::TaskSummary]) {
@@ -1148,26 +1162,24 @@ impl Sidebar {
         }
     }
 
-    /// A page's row of the selected task, numbered on this connection, goes
-    /// to the screen for its mode: it can be newer than the chip has
-    /// heard, and only a refresh's first pages reach the screen otherwise
-    /// (`pages_ready`).
-    pub(super) fn report_selected_mode(
+    /// A page's rows numbered on this connection go to the screen for
+    /// their tasks' modes, every task's and not only the selected one's: a
+    /// row can be newer than the screen has heard, both for the chip and
+    /// for a message waiting on its files, and only a refresh's first pages
+    /// reach the screen otherwise (`pages_ready`).
+    pub(super) fn report_modes(
         &self,
         rows: &[maple_agent::store::TaskSummary],
         epoch: u64,
         cx: &mut Context<Self>,
     ) {
-        if let Some(row) = self
-            .selected
-            .as_ref()
-            .and_then(|id| rows.iter().find(|row| &row.uuid == id))
+        let sessions: Vec<_> = rows
+            .iter()
             .filter(|row| row.permission_mode_revision.is_some())
-        {
-            cx.emit(SidebarEvent::ModeReported {
-                session: session_from_summary(row),
-                epoch,
-            });
+            .map(session_from_summary)
+            .collect();
+        if !sessions.is_empty() {
+            cx.emit(SidebarEvent::ModesReported { sessions, epoch });
         }
     }
 

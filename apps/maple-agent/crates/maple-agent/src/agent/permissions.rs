@@ -176,6 +176,16 @@ impl TaskPermissions {
         unpack(self.0.load(Ordering::Acquire))
     }
 
+    /// The mode an external agent's request is judged in: the task's, or
+    /// Auto while a Read only change from Auto waits for its save
+    /// ([`READ_ONLY_FROM_AUTO`]).
+    pub(super) fn for_requests(&self) -> AgentPermissionMode {
+        match self.0.load(Ordering::Acquire) & MODE_BITS {
+            READ_ONLY_FROM_AUTO => AgentPermissionMode::Auto,
+            bits => unpack(bits),
+        }
+    }
+
     /// Take `mode` unless a newer change already set another.
     pub(super) fn set(&self, mode: AgentPermissionMode, revision: u64) {
         let next = pack(mode, revision);
@@ -195,15 +205,21 @@ impl TaskPermissions {
     /// it allows less than the mode in force, so the gate enforces it
     /// before anyone can read it. A widening waits for the save: see
     /// [`Self::set`]. The answer puts the gate back should the save fail.
+    /// Until the save commits, each call meets the stricter of the two
+    /// modes: from Auto, an agent's requests keep Auto's review
+    /// ([`READ_ONLY_FROM_AUTO`]).
     pub(super) fn restrict_ahead(
         &self,
         mode: AgentPermissionMode,
         revision: u64,
     ) -> Option<RestrictedAhead> {
         let previous = self.0.load(Ordering::Acquire);
-        let applied = pack(mode, revision);
+        let mut applied = pack(mode, revision);
         if rank(mode) >= rank(unpack(previous)) || applied >> 2 <= previous >> 2 {
             return None;
+        }
+        if unpack(previous) == AgentPermissionMode::Auto {
+            applied |= READ_ONLY_FROM_AUTO;
         }
         self.0
             .compare_exchange(previous, applied, Ordering::AcqRel, Ordering::Acquire)
@@ -235,6 +251,15 @@ pub(super) struct RestrictedAhead {
 /// one.
 const MODE_BITS: u64 = 0b11;
 
+/// The mode bits of a Read only change from Auto that a gate took before
+/// its save ([`TaskPermissions::restrict_ahead`]). Read only asks about
+/// every call of the task's own that Auto asks about, but clears an
+/// external agent's request that Auto puts to the user, so until the save
+/// commits the task's calls are judged as Read only judges them and an
+/// agent's requests as Auto does: a save that fails never let through what
+/// either mode asks about. The save's own mode replaces it.
+const READ_ONLY_FROM_AUTO: u64 = 0b11;
+
 fn pack(mode: AgentPermissionMode, revision: u64) -> u64 {
     debug_assert!(revision <= MAX_PERMISSION_MODE_REVISION);
     (revision.min(MAX_PERMISSION_MODE_REVISION) << 2) | rank(mode)
@@ -242,7 +267,7 @@ fn pack(mode: AgentPermissionMode, revision: u64) -> u64 {
 
 fn unpack(packed: u64) -> AgentPermissionMode {
     match packed & MODE_BITS {
-        0 => AgentPermissionMode::ReadOnly,
+        0 | READ_ONLY_FROM_AUTO => AgentPermissionMode::ReadOnly,
         1 => AgentPermissionMode::Auto,
         _ => AgentPermissionMode::FullAccess,
     }
@@ -718,8 +743,10 @@ impl PermissionGate {
     /// mode matching the task's, so in Auto its own auto review has already
     /// let through what it judged safe: what it still asks about goes to the
     /// user, and the classifier only names the reason. Read only clears what
-    /// is clearly harmless first, as for the task's own calls. The request
-    /// is the agent's, not a call of the model's, so it names no call.
+    /// is clearly harmless first, as for the task's own calls, once saved:
+    /// until a Read only change from Auto commits, Auto's review still
+    /// applies ([`TaskPermissions::for_requests`]). The request is the
+    /// agent's, not a call of the model's, so it names no call.
     pub(super) async fn check_request(
         &self,
         tool: &str,
@@ -728,7 +755,7 @@ impl PermissionGate {
         cwd: &str,
         cancel: &CancellationToken,
     ) -> Result<(), Refusal> {
-        let mode = self.mode.get();
+        let mode = self.mode.for_requests();
         if mode == AgentPermissionMode::FullAccess {
             return Ok(());
         }

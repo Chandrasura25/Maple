@@ -19,17 +19,21 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 // SQLite bounds even anomalously long model/title values before Rust allocates.
 // The saved mode reads as the task's gate reads it: none when there is no
 // mode (Full access), a mode only when the whole text is one, and anything
-// else there, null included, as an unknown mode (Auto).
+// else there, null included, as an unknown mode (Auto). Like the gate's
+// JSON reader, and unlike `json_extract`, a member named twice reads as the
+// last one, so the page and the gate never take different modes or numbers
+// from one row.
 const TASK_COLUMNS: &str = "id,uuid,project_id,substr(title,1,4096),state,kind,pinned_ms,web_enabled,\
     substr(model,1,1024),message_count,created_ms,updated_ms,\
     (length(title)>4096 OR coalesce(length(model)>1024,0)),\
-    CASE coalesce(json_type(settings,'$.permissionMode'),'') WHEN '' THEN NULL \
-    WHEN 'text' THEN CASE json_extract(settings,'$.permissionMode') \
+    (SELECT CASE mode.type WHEN 'text' THEN CASE mode.value \
     WHEN 'readOnly' THEN 'readOnly' WHEN 'auto' THEN 'auto' WHEN 'fullAccess' THEN 'fullAccess' \
-    ELSE '' END ELSE '' END,\
+    ELSE '' END ELSE '' END FROM json_each(settings) AS mode \
+    WHERE mode.key='permissionMode' ORDER BY mode.id DESC LIMIT 1),\
     substr(thinking_level,1,32),\
-    CASE json_type(settings,'$.permissionModeRevision') WHEN 'integer' \
-    THEN json_extract(settings,'$.permissionModeRevision') END";
+    (SELECT CASE number.type WHEN 'integer' THEN number.value END \
+    FROM json_each(settings) AS number \
+    WHERE number.key='permissionModeRevision' ORDER BY number.id DESC LIMIT 1)";
 
 /// The highest number a task's mode change can take. A task's gate keeps
 /// the number beside the mode in one word, and a task page reads it as one

@@ -1978,6 +1978,7 @@ runtime-error-host-updated = Maple이 업데이트됐어요. 계속하려면 Map
 runtime-error-local-desktop = 저장소 수명 주기 명령은 로컬 데스크톱에서만 사용할 수 있어요
 runtime-error-remote-permissions-unsupported = 먼저 원격 컴퓨터의 Maple을 업데이트하세요.
 runtime-error-remote-permissions-unconfirmed = 원격 컴퓨터를 확인하지 못했어요. 다시 시도하거나 해당 컴퓨터의 Maple을 업데이트하세요.
+runtime-error-permission-mode-changes-exhausted = 이 작업의 모드는 너무 여러 번 바뀌어서 더 이상 바꿀 수 없어요.
 runtime-error-remote-tools-unsupported = 여기에서 원격 컴퓨터의 도구를 선택하려면 해당 컴퓨터의 Maple을 업데이트하세요.
 runtime-error-remote-tools-unconfirmed = 원격 컴퓨터의 도구를 확인하지 못했어요. 다시 시도하거나 해당 컴퓨터의 Maple을 업데이트하세요.
 runtime-error-remote-task-files-unsupported = 원격 컴퓨터에서 파일을 다운로드하려면 해당 컴퓨터의 Maple을 업데이트하세요.

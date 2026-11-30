@@ -67,6 +67,7 @@ pub use provider::{CatalogEntry, USAGE_LIMIT_MESSAGE, catalog_thinking_state};
 pub use questions::QuestionResponder;
 pub use runs::AgentRunHandle;
 use runtime::AgentRuntime;
+pub use store::PERMISSION_MODE_CHANGES_EXHAUSTED;
 use store::TaskStore;
 pub use surface::{
     AGENT_SURFACE_INACTIVE_ERROR, AgentSurfaceAccess, AgentSurfaceLease, AgentSurfaceSession,

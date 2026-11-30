@@ -652,6 +652,41 @@ async fn read_only_clears_a_harmless_agent_request_and_asks_about_the_rest() {
     assert_eq!(shown_reason(&sink), AgentPermissionReason::ChangesProject);
 }
 
+/// A Read only change from Auto holds the task's own calls to Read only
+/// before it is saved, but until it is, an agent's request still goes to
+/// the user, as Auto sends it: Read only would let through one the
+/// classifier calls harmless, and a save that fails must not have. Once
+/// saved, Read only clears it.
+#[tokio::test]
+async fn an_agents_request_meets_autos_review_until_read_only_is_saved() {
+    let harmless = || vec![reply(answers(NO_HAZARD, OBSERVE))];
+    let (saving, _, sink) = gate(AUTO, harmless(), CARD_DENY);
+    let ahead = saving
+        .mode
+        .restrict_ahead(READ_ONLY, 1)
+        .expect("a restriction goes ahead of its save");
+    assert_eq!(saving.mode.get(), READ_ONLY, "the task's own calls");
+    assert_eq!(
+        agent_request(&saving).await,
+        Err(Refusal::Declined(None)),
+        "the user decides, as in Auto"
+    );
+    assert_eq!(shown_reason(&sink), AgentPermissionReason::Uncertain);
+    let asked = sink.shown.lock().unwrap()[0].permission.clone().unwrap();
+    assert_eq!(asked.mode, Some(AUTO), "the card names the mode that asked");
+    // The save fails.
+    saving.mode.undo(ahead);
+    assert_eq!(saving.mode.get(), AUTO);
+    assert_eq!(saving.mode.for_requests(), AUTO);
+
+    let (saved, _, sink) = gate(AUTO, harmless(), CARD_DENY);
+    saved.mode.restrict_ahead(READ_ONLY, 1).unwrap();
+    saved.mode.set(READ_ONLY, 1);
+    assert_eq!(saved.mode.for_requests(), READ_ONLY);
+    assert_eq!(agent_request(&saved).await, Ok(()));
+    assert!(sink.shown.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn in_auto_what_the_agents_own_review_asks_about_goes_to_the_user() {
     // The classifier would clear it, but the agent's auto mode already

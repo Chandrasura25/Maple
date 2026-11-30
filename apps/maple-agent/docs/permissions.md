@@ -11,7 +11,9 @@ frame around a task's composer. It says what the task may do without asking.
 
 A change applies from the task's next tool call, including during a run, once
 the computer has saved it. One that allows less applies a moment before, so
-the computer never reports a mode its own calls are not yet judged by. An
+the computer never reports a mode its own calls are not yet judged by; until it
+is saved, a call meets the stricter of the two modes, so a save that fails lets
+nothing through that the mode it kept asks about. An
 ACP agent the task started, such as Grok Build or Antigravity, takes it at its
 next turn instead: a turn runs in the agent's own mode for the task's mode as
 the turn began, so until it ends the agent goes on doing without asking what
@@ -31,7 +33,9 @@ task's mode. Meanwhile this composer starts nothing new on the task: Send,
 Steer, a skill and a queued message's send-now button wait, disabled, and
 Enter keeps the draft, so no new message starts under the mode the change
 replaces. A skill goes under the mode its task had when it was invoked: if a
-change is heard while it loads, it is not sent, and the command is kept. Once
+change is heard while it loads or its files upload, even one the task's mode
+comes back from before it lands, it is not sent, and the command is kept with
+its files. Without the numbers below, only a different mode counts. Once
 the change lands the chip settles on it; a refused change puts the chip back
 on the computer's mode and says why. Send again either way. If its answer is
 lost on the way back, as when the connection drops or the reply times out once
@@ -43,7 +47,8 @@ since the change may still be made. Without them, or once the window has
 reconnected, Maple reads which mode the task has. A
 message still uploading its files goes under the mode it was sent in, or one
 picked in this window since; if another window's change lands first, it is not
-sent, and stays with its files to send again. So does one whose files were
+sent, and stays with its files to send again. Every task list's row numbered
+since counts, the task on screen or not. So does one whose files were
 still uploading when the window reconnected, unless the computer has numbered
 its task's mode since and it is the same.
 
@@ -57,13 +62,15 @@ starts the numbers over when it reconnects, and takes the computer's word: a
 summary it asked for before then, such as a task list's, brings no mode, and
 for a task the window has heard nothing of since, the chip shows the mode that
 allows most until the computer reports it; a task action's answer from before
-then, such as a rename's or an archive's, brings only its title, so it moves no
-task and leaves none; a first message whose task was created before then waits
-for the draft's mode to be set again; a change it sent before then ends with
+then, such as an archive's, brings nothing, so it moves no task and leaves
+none, and a rename's or a delete's has the window ask the computer for the task
+as it is now; a first message whose task was created before then still goes to
+it, once the draft's mode is set again; a change it sent before then ends with
 its answer, whatever that says, unless the answer is lost, and a refusal says
-why only if no pick since replaced it; steps waiting behind it are dropped as the connection ends; and a
-pick made since goes on its own. The numbers stop at 2⁶² − 1; past that a
-task's mode can no longer change.
+why only if no pick since replaced it; steps waiting behind it are dropped as
+the connection ends; and a pick made since goes on its own. The numbers stop at
+2⁶² − 1; past that a task's mode can no longer change, and a change is
+refused with that reason in the interface's language.
 Without the numbers, from a computer on Agent 0.0.27 or earlier, if another
 window changes the mode at the same moment and the order of the two can't be
 told, the chip shows the one that allows more until the computer next reports
@@ -144,7 +151,8 @@ An ACP agent such as Grok Build runs each turn in its own mode matching the
 task's as the turn starts, and what it still asks to approve comes to this
 gate: full access allows it, Auto asks the user, since the agent's own auto
 review already passed it on, and Read only asks about what the classifier
-does not clear. See
+does not clear. While a change from Auto to Read only saves, the gate asks
+as Auto does, since Read only would let through what Auto asks about. See
 [external agents](external-agents.md#approvals).
 
 This is judgment, not a sandbox. A classifier can be wrong, and a command that

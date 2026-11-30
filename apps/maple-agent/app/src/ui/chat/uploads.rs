@@ -77,9 +77,21 @@ pub(super) struct PendingUpload {
     pub mode: Option<AgentPermissionMode>,
     /// The connection `mode` was heard on (`HostRecovery::epoch`).
     pub mode_epoch: u64,
+    /// The skill this message is the prompt of, which goes only under the
+    /// mode it was invoked in: no pick since, even here, sends it.
+    pub skill: Option<SkillUpload>,
     backend: Arc<AgentBackend>,
     user: String,
     operations: Vec<String>,
+}
+
+/// A skill's prompt waiting for its files.
+pub(super) struct SkillUpload {
+    /// The command it was invoked with, which comes back if it is not sent.
+    pub command: String,
+    /// The number of the task's mode on `PendingUpload::mode_epoch` as it
+    /// was sent (`ChatScreen::skill_mode_changed`).
+    pub revision: Option<u64>,
 }
 
 pub(super) struct PreparedSend {
@@ -176,13 +188,20 @@ impl ChatScreen {
             // picked since, never another window's change that landed
             // while its files uploaded, nor, after a reconnect, before the
             // computer has numbered the task's mode since.
-            let mode_changed = self
-                .attachment_uploads
-                .get(&id)
+            let upload = self.attachment_uploads.get(&id);
+            let mode_changed = upload
                 .and_then(|upload| Some((upload.mode?, upload.mode_epoch)))
                 .is_some_and(|(mode, epoch)| {
                     self.mode_reported_since(session, epoch) != Some(mode)
-                });
+                })
+                // A skill's, by any change heard since, even one back to its mode.
+                || upload
+                    .and_then(|upload| Some((upload.skill.as_ref()?, upload.mode_epoch)))
+                    .is_some_and(|(skill, epoch)| {
+                        epoch == self.host_recovery.epoch
+                            && self.host_modes.get(session).map(|known| known.revision)
+                                != skill.revision
+                    });
             if !prepared.fence.cancelled()
                 && (recovering
                     // A mode change for the task is on its way; its answer
@@ -211,10 +230,20 @@ impl ChatScreen {
                 .and_then(|preview| preview.take_prepared())
                 .unwrap();
             if mode_changed && !prepared.fence.cancelled() {
-                // Kept, files and all, as a send that failed is.
-                let send = prepared.send;
+                // Kept, files and all, as a send that failed is; a skill's
+                // with its command, not its prompt, as one whose mode
+                // changed while it loaded.
+                let mut send = prepared.send;
+                let skill = self
+                    .attachment_uploads
+                    .get(&id)
+                    .and_then(|upload| upload.skill.as_ref())
+                    .map(|skill| skill.command.clone());
+                if let Some(command) = &skill {
+                    send.text = command.clone();
+                }
                 self.finish_attachment_send(
-                    id,
+                    id.clone(),
                     send.clone(),
                     Ok((
                         send,
@@ -225,6 +254,17 @@ impl ChatScreen {
                     )),
                     cx,
                 );
+                if let Some(command) = skill {
+                    // Back in the composer, files and all, unless it holds
+                    // something; kept to send again otherwise.
+                    let restored = !self.unresolved_sends.contains_key(&id);
+                    self.remember_prompt(&command);
+                    self.notice = Some(UiText::key(if restored {
+                        "chat-skill-mode-changed-restored"
+                    } else {
+                        "chat-skill-mode-changed-retained"
+                    }));
+                }
                 continue;
             }
             self.admit_prepared_send(id, prepared, cx);
@@ -232,13 +272,14 @@ impl ChatScreen {
     }
 
     /// This window's change of a task's mode landed: files on their way to
-    /// the task go under it, since the user picked it here.
+    /// the task go under it, since the user picked it here. A skill's go
+    /// only under the mode it was invoked in.
     pub(super) fn follow_mode_pick(&mut self, session_id: &str, mode: AgentPermissionMode) {
         let epoch = self.host_recovery.epoch;
         for upload in self
             .attachment_uploads
             .values_mut()
-            .filter(|upload| upload.session == session_id)
+            .filter(|upload| upload.session == session_id && upload.skill.is_none())
         {
             upload.mode = Some(mode);
             upload.mode_epoch = epoch;
@@ -356,6 +397,7 @@ impl ChatScreen {
                     cancel_on_drop: true,
                     mode,
                     mode_epoch: self.host_recovery.epoch,
+                    skill: None,
                     backend: self.backend.clone(),
                     user: self.user_id.clone(),
                     operations: drafts

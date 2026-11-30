@@ -1449,8 +1449,8 @@ impl Sidebar {
     }
 
     /// A page of task rows read on connection `epoch`: their mode numbers
-    /// go with that connection (`admit_rows`), the selected task's mode
-    /// goes to the screen (`report_selected_mode`), and the rows here.
+    /// go with that connection (`admit_rows`), their tasks' modes go to the
+    /// screen (`report_modes`), and the rows here.
     pub(super) fn take_task_page(
         &mut self,
         kind: PageKind,
@@ -1460,7 +1460,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.admit_rows(epoch, &mut rows);
-        self.report_selected_mode(&rows, epoch, cx);
+        self.report_modes(&rows, epoch, cx);
         self.apply_task_page(kind, rows, append);
     }
 
